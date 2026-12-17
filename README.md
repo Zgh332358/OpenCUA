@@ -1,5 +1,8 @@
 # OpenCUA (WinCUA)
 
+> [!WARNING]
+> **项目声明**：本项目本身只是一次面向 Windows Computer-Use Agent 架构与软件层优化的探索性尝试，目前仍处于早期实验阶段，**可能存在较多 Bug、兼容性问题或非预期行为**，请勿直接用于生产环境或无人值守的高风险操作。使用接管模式（Drive）时请留意屏幕状态，随时可连按两次 `Esc` 急停。
+
 **OpenCUA** 是一个面向 Windows 的高性能、隐私优先、混合式 **Computer-Use Agent（桌面操作智能体）** 框架与桌面工作台，基于 **Rust + Tauri v2 + Fluent UI React v9 + ONNX Runtime** 构建。
 
 它致力于在**不依赖昂贵云端像素盲猜**的前提下，通过软件层极致优化，将 **0-LLM 本地极速通道**、**无头工具层（Web / 受限 CLI）**、**端侧视觉感知（OmniParser v2 YOLO + PP-OCRv5 Mobile ONNX + 视频级脏块帧差缓存）** 与 **统一自主 ReAct 决策闭环** 深度融合，实现真正可执行、可验证、可控、可交付的 Windows 桌面自动化。
