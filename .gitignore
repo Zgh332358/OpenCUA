@@ -1,0 +1,30 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+*.exe
+*.dll
+
+# Frontend dependencies & build outputs
+/ui-tauri/frontend/node_modules/
+/ui-tauri/dist/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Local runtime logs, benchmarks, models & user secrets
+/bench_logs/
+/models/
+*.onnx
+*.jsonl
+.env
+.env.*
+config.json
+history.json
+telemetry.jsonl
+
+# OS / Editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

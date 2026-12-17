@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Default capability for WinCUA main and overlay windows","local":true,"windows":["main","overlay"],"permissions":["core:default","core:event:default","core:window:default"]}}

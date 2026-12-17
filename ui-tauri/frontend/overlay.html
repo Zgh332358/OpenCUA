@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>WinCUA Status</title>
+  <style>
+    html, body {
+      margin: 0; padding: 0; background: transparent; overflow: hidden; user-select: none;
+      font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 7px 14px; border-radius: 8px;
+      background: rgba(252, 252, 252, 0.92);
+      backdrop-filter: blur(20px);
+      border: 1px solid rgba(0, 0, 0, 0.09);
+      color: #1f1f1f; font-size: 12px; font-weight: 500;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #0f6cbd; }
+    .pill.stop { border-color: rgba(196, 43, 28, 0.45); background: rgba(253, 243, 242, 0.96); color: #9c1f15; }
+    .pill.stop .dot { background: #c42b1c; }
+    .kbd {
+      font-size: 11px; padding: 1px 6px; border-radius: 4px;
+      background: rgba(0, 0, 0, 0.05); border: 1px solid rgba(0, 0, 0, 0.08); color: #5c5c5c;
+    }
+  </style>
+</head>
+<body>
+  <div id="pill" class="pill">
+    <span class="dot"></span>
+    <span id="txt">WinCUA 就绪</span>
+    <span class="kbd">双击 Esc 急停</span>
+  </div>
+  <script>
+    if (window.__TAURI__ && window.__TAURI__.event) {
+      window.__TAURI__.event.listen('overlay-status', (ev) => {
+        const p = ev.payload || {};
+        document.getElementById('txt').textContent = p.text || 'WinCUA 运行中';
+        document.getElementById('pill').className = p.stop ? 'pill stop' : 'pill';
+      });
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>win-cua 极简调试台</title>
+  <style>
+    :root { --bg: #0f1117; --panel: #171a23; --border: #272c3a; --text: #e6e9f2; --muted: #8b93a7; --accent: #4f8cff; --danger: #ff5c5c; --ok: #3ad29f; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
+    header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+    header h1 { font-size: 15px; margin: 0 8px 0 0; font-weight: 600; }
+    select, input, button { background: #10131a; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
+    button { cursor: pointer; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
+    button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+    .badge { padding: 4px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); }
+    .badge.ok { color: var(--ok); border-color: rgba(58,210,159,.4); }
+    .badge.stop { color: var(--danger); border-color: rgba(255,92,92,.5); background: rgba(255,92,92,.12); }
+    main { flex: 1; display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
+    .stage { position: relative; overflow: auto; display: flex; align-items: flex-start; justify-content: center; padding: 12px; background: #0a0c10; }
+    .canvas-wrap { position: relative; display: inline-block; }
+    #shot { display: block; max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; cursor: crosshair; }
+    #overlay { position: absolute; left: 0; top: 0; pointer-events: none; }
+    aside { border-left: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+    .section { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    .section h2 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+    .row { display: flex; gap: 6px; }
+    .row input { flex: 1; min-width: 0; }
+    .elements { flex: 1; overflow: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .el-item { padding: 7px 8px; border: 1px solid var(--border); border-radius: 6px; background: #12151e; font-size: 12px; }
+    .el-item:hover { border-color: var(--accent); }
+    .el-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
+    .el-tag { color: var(--accent); font-weight: 600; }
+    .el-actions { display: flex; gap: 4px; }
+    .el-actions button { padding: 2px 7px; font-size: 11px; }
+    .log { height: 140px; overflow: auto; padding: 8px 12px; font-family: ui-monospace, Consolas, monospace; font-size: 11px; background: #0c0e14; color: #b7c0d8; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>win-cua 极简调试台</h1>
+    <select id="targetSelect"><option value="">全屏 (Display 1)</option></select>
+    <button onclick="loadWindows()">刷新窗口</button>
+    <select id="modeSelect">
+      <option value="dry-run">Dry-run (演练)</option>
+      <option value="background">Background (后台免抢鼠)</option>
+      <option value="drive">Drive (前台真实键鼠)</option>
+    </select>
+    <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;">
+      <input type="checkbox" id="showBoxes" checked onchange="drawOverlay()" /> 前端画框
+    </label>
+    <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;">
+      <input type="checkbox" id="drawSom" /> SoM 烘焙图
+    </label>
+    <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;">
+      <input type="checkbox" id="includeOcr" /> WinRT OCR
+    </label>
+    <button class="primary" onclick="observe()">Observe 采屏</button>
+    <span id="safetyBadge" class="badge ok">安全钩子检测中...</span>
+    <button id="resetBtn" class="danger" style="display:none" onclick="resetStop()">解除急停</button>
+  </header>
+
+  <main>
+    <div class="stage">
+      <div class="canvas-wrap">
+        <img id="shot" alt="点击 Observe 采屏" onclick="onImageClick(event)" />
+        <canvas id="overlay"></canvas>
+      </div>
+    </div>
+
+    <aside>
+      <div class="section">
+        <h2>快捷动作</h2>
+        <div class="row" style="margin-bottom:6px">
+          <input id="typeInput" placeholder="输入文本 (Type)..." />
+          <button onclick="sendType()">输入</button>
+        </div>
+        <div class="row">
+          <input id="keyInput" placeholder="快捷键如 ctrl+c / enter" />
+          <button onclick="sendPress()">按键</button>
+        </div>
+      </div>
+
+      <div class="section" style="padding-bottom:6px">
+        <h2 id="elCount">UIA 控件表 (0)</h2>
+      </div>
+      <div id="elements" class="elements"></div>
+
+      <div class="section" style="padding-bottom:4px"><h2>运行日志</h2></div>
+      <div id="log" class="log"></div>
+    </aside>
+  </main>
+
+  <script>
+    let lastObserve = null;
+    let hoveredId = null;
+
+    function log(msg) {
+      const el = document.getElementById('log');
+      const ts = new Date().toLocaleTimeString();
+      el.textContent = `[${ts}] ${msg}\n` + el.textContent;
+    }
+
+    async function api(path, method = 'GET', body = null) {
+      const res = await fetch(path, {
+        method,
+        headers: body ? { 'Content-Type': 'application/json' } : {},
+        body: body ? JSON.stringify(body) : null
+      });
+      return await res.json();
+    }
+
+    async function pollStatus() {
+      try {
+        const s = await api('/api/status');
+        const badge = document.getElementById('safetyBadge');
+        const btn = document.getElementById('resetBtn');
+        if (s.emergency_stopped) {
+          badge.className = 'badge stop';
+          badge.textContent = '已触发 Esc×2 急停';
+          btn.style.display = 'inline-block';
+        } else {
+          badge.className = 'badge ok';
+          badge.textContent = s.hooks_alive ? `钩子在线 (用户输入:${s.user_input_count})` : '钩子离线';
+          btn.style.display = 'none';
+        }
+      } catch (_) {}
+    }
+
+    async function resetStop() {
+      await api('/api/reset_stop', 'POST');
+      log('已解除 Esc×2 急停');
+      pollStatus();
+    }
+
+    async function loadWindows() {
+      const wins = await api('/api/windows');
+      const sel = document.getElementById('targetSelect');
+      const prev = sel.value;
+      sel.innerHTML = '<option value="">全屏 (Display 1)</option>';
+      for (const w of wins) {
+        const opt = document.createElement('option');
+        opt.value = `pid:${w.pid}`;
+        const title = (w.title || w.class_name || '').slice(0, 32);
+        opt.textContent = `${w.process_name} — ${title} (pid:${w.pid})`;
+        sel.appendChild(opt);
+      }
+      sel.value = prev;
+      log(`发现 ${wins.length} 个可见顶层窗口`);
+    }
+
+    async function observe() {
+      const target = document.getElementById('targetSelect').value || null;
+      const draw_som = document.getElementById('drawSom').checked;
+      const include_ocr = document.getElementById('includeOcr').checked;
+      const data = await api('/api/observe', 'POST', { display: 1, target, include_uia: true, include_ocr, draw_som, max_width: 1280 });
+      if (data.error) { log('Observe 错误: ' + data.error); return; }
+      lastObserve = data;
+      const img = document.getElementById('shot');
+      img.onload = () => drawOverlay();
+      img.src = 'data:image/jpeg;base64,' + data.jpeg_base64;
+      renderElements(data.elements || []);
+      const ocrCount = (data.ocr_lines || []).length;
+      log(`Observe #${data.frame_id} (${data.changed ? '新帧' : '缓存'}): ${data.width}x${data.height}, UIA=${data.elements.length}, OCR=${ocrCount}, ${data.elapsed_ms}ms${data.foreground_elevated ? ' [前台提权窗口]' : ''}`);
+    }
+
+    function drawOverlay() {
+      const img = document.getElementById('shot');
+      const canvas = document.getElementById('overlay');
+      if (!lastObserve || !img.clientWidth) return;
+      canvas.width = img.clientWidth;
+      canvas.height = img.clientHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (!document.getElementById('showBoxes').checked) return;
+
+      const sx = canvas.width / lastObserve.width;
+      const sy = canvas.height / lastObserve.height;
+      for (const e of lastObserve.elements) {
+        const [x, y, w, h] = e.rect;
+        const isHover = e.id === hoveredId;
+        ctx.strokeStyle = isHover ? '#ff5c5c' : 'rgba(79,140,255,0.75)';
+        ctx.lineWidth = isHover ? 2.5 : 1;
+        ctx.strokeRect(x * sx, y * sy, w * sx, h * sy);
+        if (isHover) {
+          ctx.fillStyle = '#ff5c5c';
+          ctx.fillRect(x * sx, Math.max(0, y * sy - 16), 34, 16);
+          ctx.fillStyle = '#fff';
+          ctx.font = '11px monospace';
+          ctx.fillText('#' + e.id, x * sx + 3, Math.max(12, y * sy - 4));
+        }
+      }
+    }
+
+    function renderElements(list) {
+      document.getElementById('elCount').textContent = `UIA 控件表 (${list.length})`;
+      const box = document.getElementById('elements');
+      box.innerHTML = '';
+      for (const e of list) {
+        const div = document.createElement('div');
+        div.className = 'el-item';
+        div.onmouseenter = () => { hoveredId = e.id; drawOverlay(); };
+        div.onmouseleave = () => { hoveredId = null; drawOverlay(); };
+        div.innerHTML = `
+          <div class="el-head">
+            <span><span class="el-tag">#${e.id}</span> [${e.control_type}] ${escapeHtml(e.name || e.automation_id || '(unnamed)')}</span>
+            <div class="el-actions">
+              <button onclick="act({type:'element_press',id:${e.id}})">Press</button>
+              <button onclick="act({type:'element_focus',id:${e.id}})">Focus</button>
+              <button onclick="promptElementType(${e.id})">Type</button>
+            </div>
+          </div>
+          <div style="color:var(--muted)">rect: [${e.rect.join(', ')}]${e.value ? ' | val: ' + escapeHtml(e.value) : ''}</div>
+        `;
+        box.appendChild(div);
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    async function act(action) {
+      const mode = document.getElementById('modeSelect').value;
+      const res = await api('/api/act', 'POST', { mode, action });
+      log(`Act (${mode}): ${JSON.stringify(action)} -> ${res.ok ? 'OK' : 'FAIL'} [${res.via}] ${res.message}`);
+      pollStatus();
+    }
+
+    function onImageClick(ev) {
+      if (!lastObserve) return;
+      const img = document.getElementById('shot');
+      const rect = img.getBoundingClientRect();
+      const fx = (ev.clientX - rect.left) * (lastObserve.width / rect.width);
+      const fy = (ev.clientY - rect.top) * (lastObserve.height / rect.height);
+      act({ type: 'click', x: Math.round(fx), y: Math.round(fy), button: 'left', double: false });
+    }
+
+    function promptElementType(id) {
+      const text = prompt(`向控件 #${id} 写入文本 (ValuePattern):`);
+      if (text !== null) act({ type: 'element_type', id, text });
+    }
+
+    function sendType() {
+      const text = document.getElementById('typeInput').value;
+      if (text) act({ type: 'type', text });
+    }
+
+    function sendPress() {
+      const keys = document.getElementById('keyInput').value;
+      if (keys) act({ type: 'press', keys });
+    }
+
+    loadWindows();
+    pollStatus();
+    setInterval(pollStatus, 1500);
+  </script>
+</body>
+</html>
