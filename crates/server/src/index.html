@@ -1,260 +1,736 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>win-cua 极简调试台</title>
-  <style>
-    :root { --bg: #0f1117; --panel: #171a23; --border: #272c3a; --text: #e6e9f2; --muted: #8b93a7; --accent: #4f8cff; --danger: #ff5c5c; --ok: #3ad29f; }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
-    header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-    header h1 { font-size: 15px; margin: 0 8px 0 0; font-weight: 600; }
-    select, input, button { background: #10131a; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
-    button { cursor: pointer; }
-    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
-    button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
-    .badge { padding: 4px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); }
-    .badge.ok { color: var(--ok); border-color: rgba(58,210,159,.4); }
-    .badge.stop { color: var(--danger); border-color: rgba(255,92,92,.5); background: rgba(255,92,92,.12); }
-    main { flex: 1; display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
-    .stage { position: relative; overflow: auto; display: flex; align-items: flex-start; justify-content: center; padding: 12px; background: #0a0c10; }
-    .canvas-wrap { position: relative; display: inline-block; }
-    #shot { display: block; max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; cursor: crosshair; }
-    #overlay { position: absolute; left: 0; top: 0; pointer-events: none; }
-    aside { border-left: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
-    .section { padding: 10px 12px; border-bottom: 1px solid var(--border); }
-    .section h2 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
-    .row { display: flex; gap: 6px; }
-    .row input { flex: 1; min-width: 0; }
-    .elements { flex: 1; overflow: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
-    .el-item { padding: 7px 8px; border: 1px solid var(--border); border-radius: 6px; background: #12151e; font-size: 12px; }
-    .el-item:hover { border-color: var(--accent); }
-    .el-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
-    .el-tag { color: var(--accent); font-weight: 600; }
-    .el-actions { display: flex; gap: 4px; }
-    .el-actions button { padding: 2px 7px; font-size: 11px; }
-    .log { height: 140px; overflow: auto; padding: 8px 12px; font-family: ui-monospace, Consolas, monospace; font-size: 11px; background: #0c0e14; color: #b7c0d8; white-space: pre-wrap; }
-  </style>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OpenCUA 控制台 · Step Code</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --surface: #f7f8fa;
+    --surface-hover: #eef0f4;
+    --border: #e5e7eb;
+    --border-strong: #d1d5db;
+    --text: #111827;
+    --text-2: #4b5563;
+    --text-3: #9ca3af;
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --ok: #16a34a;
+    --ok-soft: #f0fdf4;
+    --warn: #d97706;
+    --warn-soft: #fffbeb;
+    --danger: #dc2626;
+    --danger-soft: #fef2f2;
+    --radius: 10px;
+    --mono: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace;
+    --sans: "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+  }
+  /* Header */
+  .header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    flex-shrink: 0;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 14px;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-3);
+    display: inline-block;
+  }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px rgba(22,163,74,.14); }
+  .dot.warn { background: var(--warn); }
+  .dot.danger { background: var(--danger); box-shadow: 0 0 0 3px rgba(220,38,38,.16); }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-2);
+  }
+  .pill.ok { background: var(--ok-soft); border-color: #bbf7d0; color: #15803d; }
+  .pill.danger { background: var(--danger-soft); border-color: #fecaca; color: var(--danger); cursor: pointer; }
+  .pill.accent { background: var(--accent-soft); border-color: #bfdbfe; color: var(--accent); }
+
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .seg {
+    display: inline-flex;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 2px;
+  }
+  .seg button {
+    border: none;
+    background: transparent;
+    color: var(--text-2);
+    padding: 4px 9px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all .12s;
+  }
+  .seg button.active {
+    background: #fff;
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0,0,0,.07);
+  }
+  .seg button.active[data-mode="drive"] { color: var(--accent); }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: #fff;
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background .12s, border-color .12s;
+  }
+  .btn:hover { background: var(--surface); border-color: var(--border-strong); }
+  .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .btn.primary:hover { background: #1d4ed8; }
+  .btn:disabled { opacity: .55; cursor: not-allowed; }
+
+  /* Main split */
+  .main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  /* Viewport card */
+  .viewport-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    flex: 0 0 auto;
+  }
+  .viewport-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border);
+    background: #fff;
+    font-size: 12px;
+  }
+  .viewport-bar select {
+    max-width: 220px;
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 12px;
+    color: var(--text);
+    background: var(--surface);
+  }
+  .meta-line {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-2);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .stage {
+    position: relative;
+    background: #f1f3f6;
+    min-height: 190px;
+    max-height: 44vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .stage img {
+    max-width: 100%;
+    max-height: 44vh;
+    object-fit: contain;
+    display: block;
+    cursor: crosshair;
+    user-select: none;
+  }
+  .empty-stage {
+    text-align: center;
+    padding: 28px 16px;
+    color: var(--text-2);
+  }
+  .empty-stage .title { font-weight: 600; color: var(--text); margin-bottom: 4px; }
+  .coord-badge {
+    position: absolute;
+    bottom: 8px;
+    right: 8px;
+    background: rgba(17, 24, 39, .82);
+    color: #fff;
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    pointer-events: none;
+  }
+
+  /* Tabs card */
+  .tabs-card {
+    flex: 1;
+    min-height: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: #fff;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .tab-nav {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    flex-shrink: 0;
+  }
+  .tab-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-2);
+    padding: 5px 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .tab-btn.active {
+    background: #fff;
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0,0,0,.06);
+  }
+  .tab-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 10px;
+  }
+  .pane { display: none; }
+  .pane.active { display: block; }
+
+  /* Event list */
+  .event-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 7px 8px;
+    border-bottom: 1px solid #f3f4f6;
+    font-size: 12px;
+  }
+  .event-row:last-child { border-bottom: none; }
+  .ev-tag {
+    font-family: var(--mono);
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-2);
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+  .ev-tag.mcp { background: var(--accent-soft); border-color: #bfdbfe; color: var(--accent); }
+  .ev-main { flex: 1; min-width: 0; }
+  .ev-title { color: var(--text); word-break: break-word; }
+  .ev-detail {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-3);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ev-meta {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-3);
+    flex-shrink: 0;
+    text-align: right;
+  }
+
+  /* Elements / OCR list */
+  .search-input {
+    width: 100%;
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    font-size: 12px;
+    margin-bottom: 8px;
+    outline: none;
+  }
+  .search-input:focus { border-color: var(--accent); }
+  .el-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    border-bottom: 1px solid #f3f4f6;
+  }
+  .el-item:hover { background: var(--surface); }
+  .el-name { font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .el-coord { font-family: var(--mono); font-size: 11px; color: var(--text-3); flex-shrink: 0; }
+
+  /* Quick controls */
+  .form-row {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .form-row input {
+    flex: 1;
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    font-size: 12px;
+    outline: none;
+  }
+  .form-row input:focus { border-color: var(--accent); }
+  .hint { font-size: 11px; color: var(--text-3); margin-top: 6px; }
+</style>
 </head>
 <body>
-  <header>
-    <h1>win-cua 极简调试台</h1>
-    <select id="targetSelect"><option value="">全屏 (Display 1)</option></select>
-    <button onclick="loadWindows()">刷新窗口</button>
-    <select id="modeSelect">
-      <option value="dry-run">Dry-run (演练)</option>
-      <option value="background">Background (后台免抢鼠)</option>
-      <option value="drive">Drive (前台真实键鼠)</option>
-    </select>
-    <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;">
-      <input type="checkbox" id="showBoxes" checked onchange="drawOverlay()" /> 前端画框
-    </label>
-    <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;">
-      <input type="checkbox" id="drawSom" /> SoM 烘焙图
-    </label>
-    <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;">
-      <input type="checkbox" id="includeOcr" /> WinRT OCR
-    </label>
-    <button class="primary" onclick="observe()">Observe 采屏</button>
-    <span id="safetyBadge" class="badge ok">安全钩子检测中...</span>
-    <button id="resetBtn" class="danger" style="display:none" onclick="resetStop()">解除急停</button>
-  </header>
+<div class="app">
+  <div class="header">
+    <div class="brand">
+      <span id="connDot" class="dot"></span>
+      <span>OpenCUA 控制台</span>
+      <span id="mcpBadge" class="pill">等待 MCP</span>
+      <span id="visionBadge" class="pill">端侧视觉</span>
+    </div>
+    <div class="controls">
+      <div class="seg" id="modeSeg" title="切换执行模式（与 Step Code MCP 实时同步）">
+        <button data-mode="dry-run">演练</button>
+        <button data-mode="background">后台</button>
+        <button data-mode="drive" class="active">接管</button>
+      </div>
+      <button id="btnObserve" class="btn primary">采屏</button>
+      <button id="btnRelease" class="btn" title="释放屏幕捕获，关闭 Windows 黄色边框">释放采屏</button>
+      <span id="safetyBadge" class="pill ok" title="随时连按两次 Esc 触发全局急停；点击解除锁定">Esc×2 就绪</span>
+    </div>
+  </div>
 
-  <main>
-    <div class="stage">
-      <div class="canvas-wrap">
-        <img id="shot" alt="点击 Observe 采屏" onclick="onImageClick(event)" />
-        <canvas id="overlay"></canvas>
+  <div class="main">
+    <div class="viewport-card">
+      <div class="viewport-bar">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <select id="winSelect"><option value="">全屏（主显示器）</option></select>
+          <button id="btnRefreshWin" class="btn" style="padding:3px 7px;">刷新</button>
+        </div>
+        <div class="meta-line">
+          <span id="frameInfo">尚未采屏</span>
+          <span id="capState"></span>
+        </div>
+      </div>
+      <div class="stage" id="stage">
+        <div class="empty-stage" id="emptyStage">
+          <div class="title">Step Code 右侧实时 CUA 控制台已就绪</div>
+          <div>在左侧对话框调用 OpenCUA，或点击右上角「采屏」实时预览桌面与坐标网格。</div>
+        </div>
+        <img id="screenImg" style="display:none;" alt="OpenCUA live screen" />
+        <div id="coordBadge" class="coord-badge" style="display:none;">0, 0</div>
       </div>
     </div>
 
-    <aside>
-      <div class="section">
-        <h2>快捷动作</h2>
-        <div class="row" style="margin-bottom:6px">
-          <input id="typeInput" placeholder="输入文本 (Type)..." />
-          <button onclick="sendType()">输入</button>
-        </div>
-        <div class="row">
-          <input id="keyInput" placeholder="快捷键如 ctrl+c / enter" />
-          <button onclick="sendPress()">按键</button>
-        </div>
+    <div class="tabs-card">
+      <div class="tab-nav">
+        <button class="tab-btn active" data-tab="events">实时执行流 (<span id="evCount">0</span>)</button>
+        <button class="tab-btn" data-tab="elements">视觉元素 &amp; OCR (<span id="elCount">0</span>)</button>
+        <button class="tab-btn" data-tab="manual">快捷控制</button>
       </div>
-
-      <div class="section" style="padding-bottom:6px">
-        <h2 id="elCount">UIA 控件表 (0)</h2>
-      </div>
-      <div id="elements" class="elements"></div>
-
-      <div class="section" style="padding-bottom:4px"><h2>运行日志</h2></div>
-      <div id="log" class="log"></div>
-    </aside>
-  </main>
-
-  <script>
-    let lastObserve = null;
-    let hoveredId = null;
-
-    function log(msg) {
-      const el = document.getElementById('log');
-      const ts = new Date().toLocaleTimeString();
-      el.textContent = `[${ts}] ${msg}\n` + el.textContent;
-    }
-
-    async function api(path, method = 'GET', body = null) {
-      const res = await fetch(path, {
-        method,
-        headers: body ? { 'Content-Type': 'application/json' } : {},
-        body: body ? JSON.stringify(body) : null
-      });
-      return await res.json();
-    }
-
-    async function pollStatus() {
-      try {
-        const s = await api('/api/status');
-        const badge = document.getElementById('safetyBadge');
-        const btn = document.getElementById('resetBtn');
-        if (s.emergency_stopped) {
-          badge.className = 'badge stop';
-          badge.textContent = '已触发 Esc×2 急停';
-          btn.style.display = 'inline-block';
-        } else {
-          badge.className = 'badge ok';
-          badge.textContent = s.hooks_alive ? `钩子在线 (用户输入:${s.user_input_count})` : '钩子离线';
-          btn.style.display = 'none';
-        }
-      } catch (_) {}
-    }
-
-    async function resetStop() {
-      await api('/api/reset_stop', 'POST');
-      log('已解除 Esc×2 急停');
-      pollStatus();
-    }
-
-    async function loadWindows() {
-      const wins = await api('/api/windows');
-      const sel = document.getElementById('targetSelect');
-      const prev = sel.value;
-      sel.innerHTML = '<option value="">全屏 (Display 1)</option>';
-      for (const w of wins) {
-        const opt = document.createElement('option');
-        opt.value = `pid:${w.pid}`;
-        const title = (w.title || w.class_name || '').slice(0, 32);
-        opt.textContent = `${w.process_name} — ${title} (pid:${w.pid})`;
-        sel.appendChild(opt);
-      }
-      sel.value = prev;
-      log(`发现 ${wins.length} 个可见顶层窗口`);
-    }
-
-    async function observe() {
-      const target = document.getElementById('targetSelect').value || null;
-      const draw_som = document.getElementById('drawSom').checked;
-      const include_ocr = document.getElementById('includeOcr').checked;
-      const data = await api('/api/observe', 'POST', { display: 1, target, include_uia: true, include_ocr, draw_som, max_width: 1280 });
-      if (data.error) { log('Observe 错误: ' + data.error); return; }
-      lastObserve = data;
-      const img = document.getElementById('shot');
-      img.onload = () => drawOverlay();
-      img.src = 'data:image/jpeg;base64,' + data.jpeg_base64;
-      renderElements(data.elements || []);
-      const ocrCount = (data.ocr_lines || []).length;
-      log(`Observe #${data.frame_id} (${data.changed ? '新帧' : '缓存'}): ${data.width}x${data.height}, UIA=${data.elements.length}, OCR=${ocrCount}, ${data.elapsed_ms}ms${data.foreground_elevated ? ' [前台提权窗口]' : ''}`);
-    }
-
-    function drawOverlay() {
-      const img = document.getElementById('shot');
-      const canvas = document.getElementById('overlay');
-      if (!lastObserve || !img.clientWidth) return;
-      canvas.width = img.clientWidth;
-      canvas.height = img.clientHeight;
-      const ctx = canvas.getContext('2d');
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      if (!document.getElementById('showBoxes').checked) return;
-
-      const sx = canvas.width / lastObserve.width;
-      const sy = canvas.height / lastObserve.height;
-      for (const e of lastObserve.elements) {
-        const [x, y, w, h] = e.rect;
-        const isHover = e.id === hoveredId;
-        ctx.strokeStyle = isHover ? '#ff5c5c' : 'rgba(79,140,255,0.75)';
-        ctx.lineWidth = isHover ? 2.5 : 1;
-        ctx.strokeRect(x * sx, y * sy, w * sx, h * sy);
-        if (isHover) {
-          ctx.fillStyle = '#ff5c5c';
-          ctx.fillRect(x * sx, Math.max(0, y * sy - 16), 34, 16);
-          ctx.fillStyle = '#fff';
-          ctx.font = '11px monospace';
-          ctx.fillText('#' + e.id, x * sx + 3, Math.max(12, y * sy - 4));
-        }
-      }
-    }
-
-    function renderElements(list) {
-      document.getElementById('elCount').textContent = `UIA 控件表 (${list.length})`;
-      const box = document.getElementById('elements');
-      box.innerHTML = '';
-      for (const e of list) {
-        const div = document.createElement('div');
-        div.className = 'el-item';
-        div.onmouseenter = () => { hoveredId = e.id; drawOverlay(); };
-        div.onmouseleave = () => { hoveredId = null; drawOverlay(); };
-        div.innerHTML = `
-          <div class="el-head">
-            <span><span class="el-tag">#${e.id}</span> [${e.control_type}] ${escapeHtml(e.name || e.automation_id || '(unnamed)')}</span>
-            <div class="el-actions">
-              <button onclick="act({type:'element_press',id:${e.id}})">Press</button>
-              <button onclick="act({type:'element_focus',id:${e.id}})">Focus</button>
-              <button onclick="promptElementType(${e.id})">Type</button>
-            </div>
+      <div class="tab-body">
+        <div class="pane active" id="pane-events">
+          <div id="eventList" style="color:var(--text-3);padding:12px 4px;">等待 Step Code 发起 MCP 工具调用…</div>
+        </div>
+        <div class="pane" id="pane-elements">
+          <input id="elFilter" class="search-input" placeholder="筛选控件名称或 OCR 文字，点击即可在该坐标执行点击…" />
+          <div id="elementList"></div>
+        </div>
+        <div class="pane" id="pane-manual">
+          <div class="form-row">
+            <input id="txtInput" placeholder="输入文本（中文自动走剪贴板安全粘贴）…" />
+            <button id="btnPaste" class="btn">输入</button>
           </div>
-          <div style="color:var(--muted)">rect: [${e.rect.join(', ')}]${e.value ? ' | val: ' + escapeHtml(e.value) : ''}</div>
-        `;
-        box.appendChild(div);
+          <div class="form-row">
+            <input id="keyInput" placeholder="按键或组合键，如 enter / ctrl+l / alt+tab…" />
+            <button id="btnPress" class="btn">按键</button>
+          </div>
+          <div class="form-row">
+            <input id="urlInput" placeholder="打开网址，如 https://www.xiaohongshu.com …" />
+            <button id="btnUrl" class="btn">打开</button>
+          </div>
+          <div class="hint">提示：点击上方画面任意位置，会在当前模式下向该坐标发送点击。随时连按两次 <b>Esc</b> 可立即急停。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let currentMode = "drive";
+let lastEventId = 0;
+let lastFrameTs = 0;
+let allEvents = [];
+let latestFrame = null;
+
+function esc(s) {
+  return String(s || "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+}
+
+function fmtTime(ms) {
+  if (!ms) return "";
+  const d = new Date(ms);
+  return d.toTimeString().slice(0, 8);
+}
+
+// Tabs
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".pane").forEach((p) => p.classList.remove("active"));
+    btn.classList.add("active");
+    $("pane-" + btn.dataset.tab).classList.add("active");
+  });
+});
+
+// Mode switch
+function renderMode(mode) {
+  currentMode = mode;
+  document.querySelectorAll("#modeSeg button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === mode);
+  });
+}
+
+document.querySelectorAll("#modeSeg button").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const mode = btn.dataset.mode;
+    renderMode(mode);
+    await fetch("/api/mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode }),
+    });
+  });
+});
+
+// Observe
+$("btnObserve").addEventListener("click", async () => {
+  $("btnObserve").disabled = true;
+  $("btnObserve").textContent = "采屏中…";
+  try {
+    const targetVal = $("winSelect").value;
+    const body = {
+      target: targetVal || null,
+      max_width: 960,
+      draw_grid: true,
+      draw_som: false,
+      include_uia: true,
+      include_ocr: true,
+      force_ocr: true,
+      detect_icons: true,
+      jpeg_quality: 0.72,
+    };
+    const res = await fetch("/api/observe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "observe failed");
+    applyFrame(data);
+  } catch (e) {
+    alert("采屏失败: " + e.message);
+  } finally {
+    $("btnObserve").disabled = false;
+    $("btnObserve").textContent = "采屏";
+  }
+});
+
+// Release capture
+$("btnRelease").addEventListener("click", async () => {
+  await fetch("/api/release_capture", { method: "POST" });
+  pollState();
+});
+
+// Reset emergency stop
+$("safetyBadge").addEventListener("click", async () => {
+  await fetch("/api/reset_stop", { method: "POST" });
+  pollState();
+});
+
+// Windows list
+async function loadWindows() {
+  try {
+    const res = await fetch("/api/windows");
+    const wins = await res.json();
+    const sel = $("winSelect");
+    const prev = sel.value;
+    sel.innerHTML = '<option value="">全屏（主显示器）</option>';
+    (wins || []).forEach((w) => {
+      const opt = document.createElement("option");
+      opt.value = `pid:${w.pid}`;
+      const title = (w.title || "").slice(0, 36);
+      opt.textContent = `${title} (${w.process_name || w.pid})`;
+      sel.appendChild(opt);
+    });
+    if (prev) sel.value = prev;
+  } catch {}
+}
+$("btnRefreshWin").addEventListener("click", loadWindows);
+
+// Click on image to act
+const screenImg = $("screenImg");
+function imgCoords(ev) {
+  if (!latestFrame) return [0, 0];
+  const rect = screenImg.getBoundingClientRect();
+  const rx = (ev.clientX - rect.left) / Math.max(rect.width, 1);
+  const ry = (ev.clientY - rect.top) / Math.max(rect.height, 1);
+  return [
+    Math.round(rx * latestFrame.width),
+    Math.round(ry * latestFrame.height),
+  ];
+}
+screenImg.addEventListener("mousemove", (ev) => {
+  const [x, y] = imgCoords(ev);
+  $("coordBadge").style.display = "block";
+  $("coordBadge").textContent = `${x}, ${y}`;
+});
+screenImg.addEventListener("mouseleave", () => {
+  $("coordBadge").style.display = "none";
+});
+screenImg.addEventListener("click", async (ev) => {
+  const [x, y] = imgCoords(ev);
+  await fetch("/api/act", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: currentMode, action: { type: "click", x, y } }),
+  });
+  pollState();
+});
+
+// Quick controls
+$("btnPaste").addEventListener("click", async () => {
+  const text = $("txtInput").value;
+  if (!text) return;
+  await fetch("/api/act", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: currentMode, action: { type: "paste", text } }),
+  });
+  $("txtInput").value = "";
+  pollState();
+});
+$("btnPress").addEventListener("click", async () => {
+  const key = $("keyInput").value.trim();
+  if (!key) return;
+  await fetch("/api/act", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: currentMode, action: { type: "press", keys: key } }),
+  });
+  $("keyInput").value = "";
+  pollState();
+});
+$("btnUrl").addEventListener("click", async () => {
+  const url = $("urlInput").value.trim();
+  if (!url) return;
+  await fetch("/api/act", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: currentMode, action: { type: "open_url", url, browser: null } }),
+  });
+  $("urlInput").value = "";
+  pollState();
+});
+
+function applyFrame(frame) {
+  if (!frame) return;
+  latestFrame = frame;
+  $("emptyStage").style.display = "none";
+  screenImg.style.display = "block";
+  screenImg.src = "data:image/jpeg;base64," + frame.jpeg_base64;
+  $("frameInfo").textContent = `${frame.width}×${frame.height} · ${frame.elapsed_ms}ms · #${frame.frame_id}`;
+  renderElements();
+}
+
+function renderElements() {
+  const list = $("elementList");
+  const q = ($("elFilter").value || "").trim().toLowerCase();
+  if (!latestFrame) {
+    list.innerHTML = '<div style="color:var(--text-3);padding:8px;">暂无采屏数据</div>';
+    $("elCount").textContent = "0";
+    return;
+  }
+  const items = [];
+  (latestFrame.elements || []).forEach((el) => {
+    const cx = Math.round(el.rect[0] + el.rect[2] / 2);
+    const cy = Math.round(el.rect[1] + el.rect[3] / 2);
+    items.push({ kind: el.control_type || "UI", text: `#${el.id} ${el.name || "(未命名)"}`, cx, cy });
+  });
+  (latestFrame.ocr_lines || []).forEach((o) => {
+    const cx = Math.round(o.rect[0] + o.rect[2] / 2);
+    const cy = Math.round(o.rect[1] + o.rect[3] / 2);
+    items.push({ kind: "OCR", text: o.text, cx, cy });
+  });
+  const filtered = q ? items.filter((i) => i.text.toLowerCase().includes(q) || i.kind.toLowerCase().includes(q)) : items;
+  $("elCount").textContent = String(items.length);
+  list.innerHTML = filtered.slice(0, 120).map((it) => `
+    <div class="el-item" data-x="${it.cx}" data-y="${it.cy}">
+      <div class="el-name"><span class="ev-tag" style="margin-right:6px;">${esc(it.kind)}</span>${esc(it.text)}</div>
+      <div class="el-coord">(${it.cx}, ${it.cy})</div>
+    </div>
+  `).join("") || '<div style="color:var(--text-3);padding:8px;">无匹配项</div>';
+
+  list.querySelectorAll(".el-item").forEach((row) => {
+    row.addEventListener("click", async () => {
+      const x = Number(row.dataset.x), y = Number(row.dataset.y);
+      await fetch("/api/act", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: currentMode, action: { type: "click", x, y } }),
+      });
+      pollState();
+    });
+  });
+}
+$("elFilter").addEventListener("input", renderElements);
+
+function renderEvents() {
+  $("evCount").textContent = String(allEvents.length);
+  if (!allEvents.length) return;
+  const recent = allEvents.slice().reverse();
+  $("eventList").innerHTML = recent.map((ev) => `
+    <div class="event-row">
+      <span class="dot ${ev.ok ? "ok" : "danger"}" style="margin-top:5px;"></span>
+      <span class="ev-tag ${ev.source === "mcp" ? "mcp" : ""}">${esc(ev.source.toUpperCase())}</span>
+      <div class="ev-main">
+        <div class="ev-title"><b>${esc(ev.tool)}</b> · ${esc(ev.summary)}</div>
+        ${ev.detail ? `<div class="ev-detail">${esc(ev.detail)}</div>` : ""}
+      </div>
+      <div class="ev-meta">${fmtTime(ev.ts_ms)}<br/>${ev.elapsed_ms ? ev.elapsed_ms + "ms" : ""}</div>
+    </div>
+  `).join("");
+}
+
+async function pollState() {
+  try {
+    const res = await fetch(`/api/state?since=${lastEventId}&frame_ts=${lastFrameTs}`);
+    if (!res.ok) return;
+    const st = await res.json();
+
+    $("connDot").className = "dot ok";
+    if (st.mcp_connected) {
+      $("mcpBadge").className = "pill accent";
+      $("mcpBadge").textContent = `${st.client_name || "Step Code"} MCP 已连接`;
+    } else {
+      $("mcpBadge").className = "pill";
+      $("mcpBadge").textContent = "本地控制台";
+    }
+
+    if (st.vision) {
+      const ok = Boolean(st.vision.ready_all);
+      $("visionBadge").className = ok ? "pill ok" : "pill";
+      $("visionBadge").textContent = ok ? "OmniParser + PP-OCRv5" : "WinRT OCR";
+    }
+
+    if (st.mode) renderMode(st.mode);
+
+    if (st.safety) {
+      if (st.safety.emergency_stop) {
+        $("safetyBadge").className = "pill danger";
+        $("safetyBadge").textContent = "已急停（点击解除）";
+      } else {
+        $("safetyBadge").className = "pill ok";
+        $("safetyBadge").textContent = "Esc×2 就绪";
       }
     }
 
-    function escapeHtml(s) {
-      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    $("capState").textContent = st.active_capture ? "● 采屏中" : "○ 空闲";
+
+    if (st.frame_ts && st.frame_ts > lastFrameTs) {
+      lastFrameTs = st.frame_ts;
+      if (st.latest_frame) applyFrame(st.latest_frame);
     }
 
-    async function act(action) {
-      const mode = document.getElementById('modeSelect').value;
-      const res = await api('/api/act', 'POST', { mode, action });
-      log(`Act (${mode}): ${JSON.stringify(action)} -> ${res.ok ? 'OK' : 'FAIL'} [${res.via}] ${res.message}`);
-      pollStatus();
+    if (Array.isArray(st.events) && st.events.length > 0) {
+      st.events.forEach((ev) => {
+        if (ev.id > lastEventId) {
+          lastEventId = ev.id;
+          allEvents.push(ev);
+        }
+      });
+      if (allEvents.length > 150) allEvents = allEvents.slice(-150);
+      renderEvents();
     }
+  } catch {
+    $("connDot").className = "dot danger";
+  }
+}
 
-    function onImageClick(ev) {
-      if (!lastObserve) return;
-      const img = document.getElementById('shot');
-      const rect = img.getBoundingClientRect();
-      const fx = (ev.clientX - rect.left) * (lastObserve.width / rect.width);
-      const fy = (ev.clientY - rect.top) * (lastObserve.height / rect.height);
-      act({ type: 'click', x: Math.round(fx), y: Math.round(fy), button: 'left', double: false });
-    }
-
-    function promptElementType(id) {
-      const text = prompt(`向控件 #${id} 写入文本 (ValuePattern):`);
-      if (text !== null) act({ type: 'element_type', id, text });
-    }
-
-    function sendType() {
-      const text = document.getElementById('typeInput').value;
-      if (text) act({ type: 'type', text });
-    }
-
-    function sendPress() {
-      const keys = document.getElementById('keyInput').value;
-      if (keys) act({ type: 'press', keys });
-    }
-
-    loadWindows();
-    pollStatus();
-    setInterval(pollStatus, 1500);
-  </script>
+loadWindows();
+pollState();
+setInterval(pollState, 700);
+</script>
 </body>
 </html>
