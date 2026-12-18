@@ -9,6 +9,7 @@
 mod mcp;
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -53,9 +54,74 @@ pub struct ConsoleEvent {
     pub detail: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CuaSettings {
+    pub default_mode: Mode,
+    /// Release WGC capture immediately after each observe/inspect so the Windows yellow border disappears.
+    pub auto_release_capture: bool,
+    pub max_width: u32,
+    pub jpeg_quality: f32,
+    pub draw_grid: bool,
+    pub draw_som: bool,
+    pub enable_onnx_vision: bool,
+    pub poll_interval_ms: u64,
+}
+
+impl Default for CuaSettings {
+    fn default() -> Self {
+        Self {
+            default_mode: Mode::Drive,
+            auto_release_capture: true,
+            max_width: 960,
+            jpeg_quality: 0.72,
+            draw_grid: true,
+            draw_som: false,
+            enable_onnx_vision: true,
+            poll_interval_ms: 700,
+        }
+    }
+}
+
+impl CuaSettings {
+    pub fn sanitized(mut self) -> Self {
+        self.max_width = self.max_width.clamp(480, 1920);
+        self.jpeg_quality = self.jpeg_quality.clamp(0.45, 0.95);
+        self.poll_interval_ms = self.poll_interval_ms.clamp(350, 5000);
+        self
+    }
+
+    pub fn config_path() -> PathBuf {
+        let base = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        base.join("WinCUA").join("server_settings.json")
+    }
+
+    pub fn load() -> Self {
+        let path = Self::config_path();
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(parsed) = serde_json::from_str::<CuaSettings>(&raw) {
+                return parsed.sanitized();
+            }
+        }
+        Self::default()
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let path = Self::config_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("create config dir: {e}"))?;
+        }
+        let body = serde_json::to_string_pretty(self).map_err(|e| format!("serialize settings: {e}"))?;
+        std::fs::write(&path, body).map_err(|e| format!("write settings: {e}"))
+    }
+}
+
 pub struct ConsoleState {
     pub console_url: String,
     pub mode: Mode,
+    pub settings: CuaSettings,
     pub mcp_connected: bool,
     pub client_name: String,
     pub latest_frame: Option<ObserveHttpResponse>,
@@ -66,9 +132,12 @@ pub struct ConsoleState {
 
 impl ConsoleState {
     fn new(console_url: String) -> Self {
+        let settings = CuaSettings::load();
+        let mode = settings.default_mode;
         Self {
             console_url,
-            mode: Mode::Drive,
+            mode,
+            settings,
             mcp_connected: false,
             client_name: String::new(),
             latest_frame: None,
@@ -338,6 +407,8 @@ fn handle(mut req: Request, tx: &Sender<EngineCmd>, state: &Arc<Mutex<ConsoleSta
                 serde_json::json!({
                     "console_url": st.console_url,
                     "mode": st.mode,
+                    "settings": st.settings,
+                    "settings_path": CuaSettings::config_path().to_string_lossy(),
                     "mcp_connected": st.mcp_connected,
                     "client_name": st.client_name,
                     "safety": safety,
@@ -351,6 +422,59 @@ fn handle(mut req: Request, tx: &Sender<EngineCmd>, state: &Arc<Mutex<ConsoleSta
                 serde_json::json!({ "error": "state lock poisoned" })
             };
             json_response(200, &body)
+        }
+
+        (Method::Get, "/api/settings") => {
+            if let Ok(st) = state.lock() {
+                json_response(
+                    200,
+                    &serde_json::json!({
+                        "settings": st.settings,
+                        "settings_path": CuaSettings::config_path().to_string_lossy(),
+                    }),
+                )
+            } else {
+                err_response(500, "state lock poisoned")
+            }
+        }
+
+        (Method::Post, "/api/settings") => {
+            let body = read_body(&mut req).unwrap_or_default();
+            match serde_json::from_str::<CuaSettings>(&body) {
+                Ok(parsed) => {
+                    let clean = parsed.sanitized();
+                    let save_res = clean.save();
+                    let auto_rel = clean.auto_release_capture;
+                    if let Ok(mut st) = state.lock() {
+                        st.settings = clean.clone();
+                        st.mode = clean.default_mode;
+                        st.push_event(
+                            "ui",
+                            "settings",
+                            &format!(
+                                "已保存设置（自动释放黄框={}, {}px, 网格={}, 端侧视觉={}）",
+                                clean.auto_release_capture,
+                                clean.max_width,
+                                clean.draw_grid,
+                                clean.enable_onnx_vision
+                            ),
+                            save_res.is_ok(),
+                            0,
+                            save_res.as_ref().err().map(|s| s.as_str()).unwrap_or(""),
+                        );
+                    }
+                    if auto_rel {
+                        let (rtx, rrx) = mpsc::channel();
+                        let _ = tx.send(EngineCmd::ReleaseCapture(rtx));
+                        let _ = rrx.recv();
+                    }
+                    match save_res {
+                        Ok(()) => json_response(200, &serde_json::json!({ "ok": true, "settings": clean })),
+                        Err(e) => err_response(500, e),
+                    }
+                }
+                Err(e) => err_response(400, format!("invalid settings json: {e}")),
+            }
         }
 
         (Method::Post, "/api/mode") => {
@@ -438,10 +562,19 @@ fn handle(mut req: Request, tx: &Sender<EngineCmd>, state: &Arc<Mutex<ConsoleSta
                     }
                 }
             };
+            let auto_rel = state
+                .lock()
+                .map(|s| s.settings.auto_release_capture)
+                .unwrap_or(true);
             let (rtx, rrx) = mpsc::channel();
             let _ = tx.send(EngineCmd::Observe(opts, rtx));
             match rrx.recv() {
                 Ok(Ok(res)) => {
+                    if auto_rel {
+                        let (rel_tx, rel_rx) = mpsc::channel();
+                        let _ = tx.send(EngineCmd::ReleaseCapture(rel_tx));
+                        let _ = rel_rx.recv();
+                    }
                     if let Ok(mut st) = state.lock() {
                         st.latest_frame = Some(res.clone());
                         st.last_frame_updated_ms = now_ms();
@@ -449,9 +582,10 @@ fn handle(mut req: Request, tx: &Sender<EngineCmd>, state: &Arc<Mutex<ConsoleSta
                             "ui",
                             "observe",
                             &format!(
-                                "手动采屏 · {} 控件 / {} OCR",
+                                "手动采屏 · {} 控件 / {} OCR{}",
                                 res.elements.len(),
-                                res.ocr_lines.len()
+                                res.ocr_lines.len(),
+                                if auto_rel { " · 已自动释放黄框" } else { "" }
                             ),
                             true,
                             res.elapsed_ms,

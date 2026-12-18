@@ -331,7 +331,7 @@
   .el-name { font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .el-coord { font-family: var(--mono); font-size: 11px; color: var(--text-3); flex-shrink: 0; }
 
-  /* Quick controls */
+  /* Quick controls & Settings */
   .form-row {
     display: flex;
     gap: 6px;
@@ -347,6 +347,84 @@
   }
   .form-row input:focus { border-color: var(--accent); }
   .hint { font-size: 11px; color: var(--text-3); margin-top: 6px; }
+  .setting-group {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    background: var(--surface);
+  }
+  .setting-group-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-2);
+    margin-bottom: 8px;
+    letter-spacing: .02em;
+  }
+  .setting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 5px 0;
+    border-bottom: 1px solid #eceef2;
+  }
+  .setting-row:last-child { border-bottom: none; }
+  .setting-label { flex: 1; min-width: 0; }
+  .setting-label .t { font-size: 12px; font-weight: 500; color: var(--text); }
+  .setting-label .d { font-size: 11px; color: var(--text-3); }
+  .setting-row select {
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #fff;
+    font-size: 12px;
+    color: var(--text);
+  }
+  .setting-row input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .range-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .range-wrap input[type="range"] {
+    width: 110px;
+    accent-color: var(--accent);
+  }
+  .range-val {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-2);
+    min-width: 34px;
+    text-align: right;
+  }
+  .setting-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+    margin-bottom: 8px;
+  }
+  .save-msg {
+    font-size: 12px;
+    color: var(--ok);
+    font-weight: 500;
+  }
+  .path-box {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-2);
+    background: #fff;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+    word-break: break-all;
+  }
 </style>
 </head>
 <body>
@@ -397,6 +475,7 @@
         <button class="tab-btn active" data-tab="events">实时执行流 (<span id="evCount">0</span>)</button>
         <button class="tab-btn" data-tab="elements">视觉元素 &amp; OCR (<span id="elCount">0</span>)</button>
         <button class="tab-btn" data-tab="manual">快捷控制</button>
+        <button class="tab-btn" data-tab="settings">CUA 设置</button>
       </div>
       <div class="tab-body">
         <div class="pane active" id="pane-events">
@@ -421,6 +500,103 @@
           </div>
           <div class="hint">提示：点击上方画面任意位置，会在当前模式下向该坐标发送点击。随时连按两次 <b>Esc</b> 可立即急停。</div>
         </div>
+        <div class="pane" id="pane-settings">
+          <div class="setting-group">
+            <div class="setting-group-title">采屏与黄色边框控制</div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div class="t">采屏后自动释放（关闭桌面黄色边框）</div>
+                <div class="d">开启后，每次截屏完成立即释放 WGC 会话，桌面不会一直挂着黄框</div>
+              </div>
+              <input id="cfgAutoRelease" type="checkbox" checked />
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div class="t">采屏分辨率宽度</div>
+                <div class="d">默认 960px 兼顾 Token 速度与文字清晰度</div>
+              </div>
+              <select id="cfgMaxWidth">
+                <option value="720">720px（极速）</option>
+                <option value="960" selected>960px（推荐）</option>
+                <option value="1280">1280px（高清）</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div class="t">JPEG 压缩质量</div>
+                <div class="d">越高画面越清晰，传输体积略增</div>
+              </div>
+              <div class="range-wrap">
+                <input id="cfgQuality" type="range" min="50" max="90" step="2" value="72" />
+                <span id="cfgQualityVal" class="range-val">72%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-group-title">端侧视觉与叠加层</div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div class="t">叠加 100px 坐标网格</div>
+                <div class="d">帮助 Step Code 模型更准确对齐点击坐标</div>
+              </div>
+              <input id="cfgDrawGrid" type="checkbox" checked />
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div class="t">启用端侧 ONNX 视觉（OmniParser v2 + PP-OCRv5）</div>
+                <div class="d">关闭时降级为 Windows 原生 WinRT OCR</div>
+              </div>
+              <input id="cfgOnnx" type="checkbox" checked />
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div class="t">叠加 SoM #id 控件标注框</div>
+                <div class="d">在截图上直接绘制 UIA 编号框</div>
+              </div>
+              <input id="cfgDrawSom" type="checkbox" />
+            </div>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-group-title">运行模式与控制台</div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div class="t">默认启动模式</div>
+                <div class="d">重启 Step Code 插件后自动应用的执行模式</div>
+              </div>
+              <select id="cfgDefaultMode">
+                <option value="dry-run">演练（Dry-run）</option>
+                <option value="background">后台（Background）</option>
+                <option value="drive" selected>接管（Drive）</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div class="t">控制台轮询刷新频率</div>
+                <div class="d">控制右侧画布与事件流的同步间隔</div>
+              </div>
+              <select id="cfgPollMs">
+                <option value="500">500 ms（实时）</option>
+                <option value="700" selected>700 ms（推荐）</option>
+                <option value="1500">1500 ms（省电）</option>
+                <option value="3000">3000 ms（低频）</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="setting-actions">
+            <button id="btnSaveSettings" class="btn primary">保存设置</button>
+            <button id="btnResetSettings" class="btn">恢复默认</button>
+            <span id="saveMsg" class="save-msg"></span>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-group-title">配置与端侧模型路径（只读）</div>
+            <div class="path-box" id="cfgPaths">加载中…</div>
+            <div class="hint">注：LLM 模型与 API Key 由 Step Code 主程序统一管理；如需彻底退出 CUA 后台进程，请在 Step Code「拓展市场」中停用本插件。</div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -429,6 +605,18 @@
 <script>
 const $ = (id) => document.getElementById(id);
 let currentMode = "drive";
+let currentSettings = {
+  default_mode: "drive",
+  auto_release_capture: true,
+  max_width: 960,
+  jpeg_quality: 0.72,
+  draw_grid: true,
+  draw_som: false,
+  enable_onnx_vision: true,
+  poll_interval_ms: 700,
+};
+let settingsHydrated = false;
+let pollTimer = null;
 let lastEventId = 0;
 let lastFrameTs = 0;
 let allEvents = [];
@@ -482,14 +670,14 @@ $("btnObserve").addEventListener("click", async () => {
     const targetVal = $("winSelect").value;
     const body = {
       target: targetVal || null,
-      max_width: 960,
-      draw_grid: true,
-      draw_som: false,
+      max_width: Number(currentSettings.max_width || 960),
+      draw_grid: Boolean(currentSettings.draw_grid),
+      draw_som: Boolean(currentSettings.draw_som),
       include_uia: true,
       include_ocr: true,
       force_ocr: true,
-      detect_icons: true,
-      jpeg_quality: 0.72,
+      detect_icons: Boolean(currentSettings.enable_onnx_vision),
+      jpeg_quality: Number(currentSettings.jpeg_quality || 0.72),
     };
     const res = await fetch("/api/observe", {
       method: "POST",
@@ -673,6 +861,83 @@ function renderEvents() {
   `).join("");
 }
 
+function hydrateSettingsForm(s, settingsPath, vision) {
+  if (!s) return;
+  currentSettings = s;
+  $("cfgAutoRelease").checked = Boolean(s.auto_release_capture);
+  $("cfgMaxWidth").value = String(s.max_width || 960);
+  const qPct = Math.round((s.jpeg_quality || 0.72) * 100);
+  $("cfgQuality").value = String(qPct);
+  $("cfgQualityVal").textContent = `${qPct}%`;
+  $("cfgDrawGrid").checked = Boolean(s.draw_grid);
+  $("cfgOnnx").checked = Boolean(s.enable_onnx_vision);
+  $("cfgDrawSom").checked = Boolean(s.draw_som);
+  $("cfgDefaultMode").value = s.default_mode || "drive";
+  $("cfgPollMs").value = String(s.poll_interval_ms || 700);
+  const modelsDir = vision && vision.models_dir ? vision.models_dir : "%APPDATA%\\WinCUA\\models";
+  $("cfgPaths").textContent = `配置文件: ${settingsPath || "-"}\n端侧模型: ${modelsDir}`;
+  restartPollTimer(s.poll_interval_ms || 700);
+}
+
+function restartPollTimer(ms) {
+  const interval = Math.max(350, Number(ms) || 700);
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(pollState, interval);
+}
+
+$("cfgQuality").addEventListener("input", () => {
+  $("cfgQualityVal").textContent = `${$("cfgQuality").value}%`;
+});
+
+async function saveSettingsPayload(payload) {
+  $("saveMsg").textContent = "保存中…";
+  try {
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "保存失败");
+    currentSettings = data.settings;
+    renderMode(currentSettings.default_mode);
+    restartPollTimer(currentSettings.poll_interval_ms);
+    $("saveMsg").textContent = "✓ 已保存并生效";
+    setTimeout(() => { $("saveMsg").textContent = ""; }, 2600);
+    pollState();
+  } catch (e) {
+    $("saveMsg").textContent = "保存失败: " + e.message;
+  }
+}
+
+$("btnSaveSettings").addEventListener("click", () => {
+  saveSettingsPayload({
+    default_mode: $("cfgDefaultMode").value,
+    auto_release_capture: $("cfgAutoRelease").checked,
+    max_width: Number($("cfgMaxWidth").value),
+    jpeg_quality: Number($("cfgQuality").value) / 100,
+    draw_grid: $("cfgDrawGrid").checked,
+    draw_som: $("cfgDrawSom").checked,
+    enable_onnx_vision: $("cfgOnnx").checked,
+    poll_interval_ms: Number($("cfgPollMs").value),
+  });
+});
+
+$("btnResetSettings").addEventListener("click", () => {
+  const defaults = {
+    default_mode: "drive",
+    auto_release_capture: true,
+    max_width: 960,
+    jpeg_quality: 0.72,
+    draw_grid: true,
+    draw_som: false,
+    enable_onnx_vision: true,
+    poll_interval_ms: 700,
+  };
+  hydrateSettingsForm(defaults, $("cfgPaths").textContent.split("\n")[0]?.replace("配置文件: ", ""), null);
+  saveSettingsPayload(defaults);
+});
+
 async function pollState() {
   try {
     const res = await fetch(`/api/state?since=${lastEventId}&frame_ts=${lastFrameTs}`);
@@ -695,6 +960,11 @@ async function pollState() {
     }
 
     if (st.mode) renderMode(st.mode);
+
+    if (st.settings && !settingsHydrated) {
+      settingsHydrated = true;
+      hydrateSettingsForm(st.settings, st.settings_path, st.vision);
+    }
 
     if (st.safety) {
       if (st.safety.emergency_stop) {
@@ -730,7 +1000,7 @@ async function pollState() {
 
 loadWindows();
 pollState();
-setInterval(pollState, 700);
+restartPollTimer(700);
 </script>
 </body>
 </html>

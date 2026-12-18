@@ -318,15 +318,16 @@ fn handle_tool_call(
             let _ = tx.send(EngineCmd::Displays(dtx));
             let displays = drx.recv().unwrap_or_default();
 
-            let (console_url, mode) = state
+            let (console_url, mode, settings) = state
                 .lock()
-                .map(|s| (s.console_url.clone(), s.mode))
-                .unwrap_or_else(|_| ("http://127.0.0.1:18765".into(), Mode::Drive));
+                .map(|s| (s.console_url.clone(), s.mode, s.settings.clone()))
+                .unwrap_or_else(|_| ("http://127.0.0.1:18765".into(), Mode::Drive, crate::CuaSettings::default()));
 
             let payload = json!({
                 "console_url": console_url,
-                "stepcode_tip": format!("在 Step Code 右侧栏按 Ctrl+T 打开「浏览器」标签，访问 {console_url} 即可看到实时 OpenCUA 控制台。"),
+                "stepcode_tip": format!("在 Step Code 右侧栏按 Ctrl+T 打开「浏览器」标签，访问 {console_url} 即可看到实时 OpenCUA 控制台与设置面板。"),
                 "mode": mode,
+                "settings": settings,
                 "safety": safety,
                 "vision_onnx": vision,
                 "displays": displays,
@@ -403,6 +404,10 @@ fn handle_tool_call(
         }
 
         "cua_observe" => {
+            let cfg = state
+                .lock()
+                .map(|s| s.settings.clone())
+                .unwrap_or_default();
             let target = args
                 .get("target")
                 .and_then(|v| v.as_str())
@@ -412,25 +417,37 @@ fn handle_tool_call(
                         .and_then(|v| v.as_u64())
                         .map(|p| format!("pid:{p}"))
                 });
-            let draw_grid = args.get("draw_grid").and_then(|v| v.as_bool()).unwrap_or(true);
+            let draw_grid = args
+                .get("draw_grid")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(cfg.draw_grid);
             let include_ocr = args.get("include_ocr").and_then(|v| v.as_bool()).unwrap_or(true);
-            let max_width = args.get("max_width").and_then(|v| v.as_u64()).unwrap_or(960) as u32;
+            let max_width = args
+                .get("max_width")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32)
+                .unwrap_or(cfg.max_width);
 
             let mut opts = ObserveOptions::default();
             opts.target = target;
             opts.max_width = max_width.clamp(480, 1920);
             opts.draw_grid = draw_grid;
-            opts.draw_som = false;
+            opts.draw_som = cfg.draw_som;
             opts.include_uia = true;
             opts.include_ocr = include_ocr;
             opts.force_ocr = include_ocr;
-            opts.detect_icons = include_ocr;
-            opts.jpeg_quality = 0.72;
+            opts.detect_icons = include_ocr && cfg.enable_onnx_vision;
+            opts.jpeg_quality = cfg.jpeg_quality;
 
             let (rtx, rrx) = std::sync::mpsc::channel();
             let _ = tx.send(EngineCmd::Observe(opts, rtx));
             match rrx.recv() {
                 Ok(Ok(obs)) => {
+                    if cfg.auto_release_capture {
+                        let (rel_tx, rel_rx) = std::sync::mpsc::channel();
+                        let _ = tx.send(EngineCmd::ReleaseCapture(rel_tx));
+                        let _ = rel_rx.recv();
+                    }
                     let elapsed = t0.elapsed().as_millis() as u64;
                     let elem_count = obs.elements.len();
                     let ocr_count = obs.ocr_lines.len();
@@ -481,10 +498,19 @@ fn handle_tool_call(
             let w = args.get("w").and_then(|v| v.as_i64()).unwrap_or(400).max(64) as i32;
             let h = args.get("h").and_then(|v| v.as_i64()).unwrap_or(300).max(64) as i32;
 
+            let auto_rel = state
+                .lock()
+                .map(|s| s.settings.auto_release_capture)
+                .unwrap_or(true);
             let (rtx, rrx) = std::sync::mpsc::channel();
             let _ = tx.send(EngineCmd::InspectRegion([x, y, w, h], rtx));
             match rrx.recv() {
                 Ok(Ok(obs)) => {
+                    if auto_rel {
+                        let (rel_tx, rel_rx) = std::sync::mpsc::channel();
+                        let _ = tx.send(EngineCmd::ReleaseCapture(rel_tx));
+                        let _ = rel_rx.recv();
+                    }
                     let elapsed = t0.elapsed().as_millis() as u64;
                     let ocr_text = obs
                         .ocr_lines
