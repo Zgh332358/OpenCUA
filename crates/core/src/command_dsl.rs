@@ -504,6 +504,107 @@ impl LineStreamParser {
     }
 }
 
+/// Extract case-insensitive `<tag>value</tag>` from an XML tool-call block.
+fn xml_tag_ci(block: &str, tag: &str) -> Option<String> {
+    let lower = block.to_ascii_lowercase();
+    let open = format!("<{}>", tag.to_ascii_lowercase());
+    let close = format!("</{}>", tag.to_ascii_lowercase());
+    let s = lower.find(&open)? + open.len();
+    let e_rel = lower[s..].find(&close)?;
+    Some(block[s..s + e_rel].trim().to_string())
+}
+
+/// Recover actions when a reasoning model (e.g. step-5) slips into native XML tool-call format:
+/// `<tool_call_...><action>inspect_region</action><x>480</x><y>60</y><w>480</w><H>250</H></tool_call_...>`
+pub fn parse_xml_tool_calls(raw: &str) -> Vec<Action> {
+    let lower = raw.to_ascii_lowercase();
+    if !lower.contains("<action>") && !lower.contains("<tool_call") {
+        return Vec::new();
+    }
+    let mut actions = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find("<action>") {
+        let block_start = pos + rel;
+        let block_end = lower[block_start..]
+            .find("</tool_call")
+            .map(|k| block_start + k)
+            .or_else(|| {
+                lower[block_start + 8..]
+                    .find("<action>")
+                    .map(|k| block_start + 8 + k)
+            })
+            .unwrap_or(raw.len());
+        let block = &raw[block_start..block_end];
+        pos = block_end.max(block_start + 8);
+
+        let Some(act_name) = xml_tag_ci(block, "action") else {
+            continue;
+        };
+        let act_lower = act_name.to_ascii_lowercase();
+        let get_i32 = |k: &str| xml_tag_ci(block, k).and_then(|v| v.parse::<i32>().ok());
+        let get_f64 = |k: &str| xml_tag_ci(block, k).and_then(|v| v.parse::<f64>().ok());
+
+        let parsed = match act_lower.as_str() {
+            "inspect_region" | "inspect" => {
+                if let (Some(x), Some(y), Some(w), Some(h)) = (get_i32("x"), get_i32("y"), get_i32("w"), get_i32("h")) {
+                    Some(Action::InspectRegion { x, y, w, h })
+                } else {
+                    None
+                }
+            }
+            "observe" | "observe_screen" => Some(Action::ObserveScreen { roi: None }),
+            "click" => {
+                if let (Some(x), Some(y)) = (get_f64("x"), get_f64("y")) {
+                    let button = match xml_tag_ci(block, "button").unwrap_or_default().to_ascii_lowercase().as_str() {
+                        "right" => MouseButton::Right,
+                        "middle" => MouseButton::Middle,
+                        _ => MouseButton::Left,
+                    };
+                    let double = xml_tag_ci(block, "double").map(|v| v == "true").unwrap_or(false);
+                    Some(Action::Click { x, y, button, double })
+                } else {
+                    None
+                }
+            }
+            "scroll" => {
+                let x = get_f64("x").unwrap_or(480.0);
+                let y = get_f64("y").unwrap_or(300.0);
+                get_i32("dy").map(|dy| Action::Scroll { x, y, dy })
+            }
+            "type" => xml_tag_ci(block, "text").map(|text| Action::Type { text }),
+            "paste" => xml_tag_ci(block, "text").map(|text| Action::Paste { text }),
+            "press" => xml_tag_ci(block, "keys").map(|keys| Action::Press { keys }),
+            "open_url" => xml_tag_ci(block, "url").map(|url| Action::OpenUrl {
+                url,
+                browser: xml_tag_ci(block, "browser"),
+            }),
+            "open_app" => xml_tag_ci(block, "name").map(|name| Action::OpenApp { name }),
+            "web_search" => xml_tag_ci(block, "query").map(|query| Action::WebSearch { query }),
+            "web_fetch" => xml_tag_ci(block, "url").map(|url| Action::WebFetch { url }),
+            "run_cli" => xml_tag_ci(block, "command").map(|command| Action::RunCli { command }),
+            "wait" => Some(Action::Wait {
+                ms: xml_tag_ci(block, "ms").and_then(|v| v.parse::<u64>().ok()).unwrap_or(1000),
+            }),
+            "element_press" | "el_press" => xml_tag_ci(block, "id")
+                .and_then(|v| v.trim_start_matches('#').parse::<usize>().ok())
+                .map(|id| Action::ElementPress { id }),
+            "element_type" | "el_type" => {
+                let id = xml_tag_ci(block, "id").and_then(|v| v.trim_start_matches('#').parse::<usize>().ok());
+                let text = xml_tag_ci(block, "text");
+                match (id, text) {
+                    (Some(id), Some(text)) => Some(Action::ElementType { id, text }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(a) = parsed {
+            actions.push(a);
+        }
+    }
+    actions
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,5 +647,13 @@ mod tests {
     #[test]
     fn strips_zero_width_obfuscation_chars() {
         assert_eq!(sanitize_invisible("Se\u{200B}nd\u{FEFF}"), "Send");
+    }
+
+    #[test]
+    fn recovers_step5_xml_tool_call_inspect_region() {
+        let xml = "我会继续放大读取当前帖子详情，提取作者、正文、发布时间和互动数据。<tool_call_24b82c79>\n<action>inspect_region</action>\n<x>480</x>\n<y>60</y>\n<w>480</w>\n<H>250</H>\n</tool_call_24b82c79>";
+        let acts = parse_xml_tool_calls(xml);
+        assert_eq!(acts.len(), 1);
+        assert!(matches!(acts[0], Action::InspectRegion { x: 480, y: 60, w: 480, h: 250 }));
     }
 }

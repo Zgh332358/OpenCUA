@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use win_cua_core::attention::CompressedScreen;
-use win_cua_core::command_dsl::{LineStreamParser, ParsedLine, sanitize_invisible};
+use win_cua_core::command_dsl::{LineStreamParser, ParsedLine, parse_xml_tool_calls, sanitize_invisible};
 use win_cua_core::{Action, Mode, UiElement, cli_sandbox};
 
 use crate::config::{ModelConfig, SafetyConfig};
@@ -78,6 +78,7 @@ pub struct AgentDecision {
     pub actions: Vec<Action>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct LlmCallOutcome {
     pub decision: AgentDecision,
@@ -365,9 +366,14 @@ fn parse_agent_decision_tolerant(raw: &str) -> Result<AgentDecision, String> {
     }
 
     // 4) Plain Markdown final answer rescue: if the model wrote a direct readable report
-    //    instead of wrapping it in JSON (and didn't emit an action list), treat it as `done: true`!
+    //    instead of wrapping it in JSON (and didn't emit an action list or XML tool call), treat it as `done: true`!
     let plain = raw.trim();
-    if plain.chars().count() >= 20 && !plain.contains("\"type\"") {
+    let lower_plain = plain.to_ascii_lowercase();
+    let looks_like_tool_xml = lower_plain.contains("<tool_call")
+        || lower_plain.contains("<action>")
+        || lower_plain.contains("<function_call")
+        || lower_plain.contains("<invoke");
+    if plain.chars().count() >= 20 && !plain.contains("\"type\"") && !looks_like_tool_xml {
         return Ok(AgentDecision {
             thought: "模型直接输出了最终总结正文".into(),
             done: true,
@@ -1265,7 +1271,28 @@ where
         }
     }
 
-    // Legacy JSON or raw-Markdown fallback if the model didn't use DSL verbs at all
+    // XML `<tool_call>` recovery (e.g. step-5 slipping into `<tool_call_...><action>inspect_region</action>...`)
+    if emitted_actions == 0 && done_md.is_none() && !parser.raw_all.trim().is_empty() {
+        let xml_actions = parse_xml_tool_calls(&parser.raw_all);
+        if !xml_actions.is_empty() {
+            if thought.is_empty() {
+                let prefix = parser.raw_all.split("<tool_call").next().unwrap_or("").trim();
+                if !prefix.is_empty() {
+                    thought = prefix.chars().take(160).collect();
+                } else {
+                    thought = "自动恢复模型 XML 工具调用并继续执行".into();
+                }
+            }
+            for act in xml_actions {
+                emitted_actions += 1;
+                if !on_line(ParsedLine::Action(act)) {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Legacy JSON or raw-Markdown fallback if the model didn't use DSL verbs or XML tool calls
     if emitted_actions == 0 && done_md.is_none() && !parser.raw_all.trim().is_empty() {
         if let Ok(dec) = parse_agent_decision_tolerant(&parser.raw_all) {
             if thought.is_empty() && !dec.thought.is_empty() {
@@ -1275,7 +1302,6 @@ where
                 done_md = Some(dec.reply);
             } else {
                 for act in dec.actions {
-                    emitted_actions += 1;
                     if !on_line(ParsedLine::Action(act)) {
                         break;
                     }
@@ -1284,7 +1310,8 @@ where
         }
     }
 
-    let done = done_md.is_some() || emitted_actions == 0;
+    // Only mark done if model explicitly emitted `done` (or clean Markdown report), NEVER on raw XML tool call!
+    let done = done_md.is_some();
     let reply = done_md.unwrap_or_default();
 
     Ok(StreamReactOutcome {

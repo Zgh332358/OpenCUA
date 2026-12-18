@@ -1288,6 +1288,12 @@ fn start_agent(
                     step_records.push(rec);
 
                     let act_json = serde_json::to_string(&step_actions).unwrap_or_default();
+                    if step_actions.is_empty() {
+                        history_results.push(
+                            "FORMAT_REMINDER: No valid DSL command was parsed from your previous output. Emit plain DSL lines (e.g. `inspect 480 60 480 250`, `click 500 300`, `scroll 500 500 -420`, or `done` followed by your complete Markdown summary). NEVER emit XML <tool_call> tags.".into()
+                        );
+                        has_observe_req = true;
+                    }
                     history.push(format!(
                         "Step {step}: thought={:?}, actions={act_json} ->\n{}",
                         step_thought,
