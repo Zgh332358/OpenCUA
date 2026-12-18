@@ -62,6 +62,47 @@ fn map_rect_to_frame(screen_rect: [i32; 4], region: [i32; 4], frame_size: [u32; 
 struct StoredElement {
     live: IUIAutomationElement,
     is_password: bool,
+    name: String,
+    control_type_id: i32,
+    screen_rect: [i32; 4],
+}
+
+/// Pure staleness comparator (shared by live COM re-verification and offline tests).
+pub fn check_stale_snapshot(
+    expected_name: &str,
+    expected_type: i32,
+    expected_rect: [i32; 4],
+    live_name: &str,
+    live_type: i32,
+    live_rect: [i32; 4],
+    live_enabled: bool,
+    live_password: bool,
+) -> Result<(), String> {
+    if live_password {
+        return Err("stale_target: element became a password field".into());
+    }
+    if !live_enabled {
+        return Err("stale_target: element is no longer enabled".into());
+    }
+    if live_type != expected_type {
+        return Err("stale_target: element control type changed since observation".into());
+    }
+    if live_name != expected_name {
+        return Err(format!(
+            "stale_target: element name changed ({expected_name:?} -> {live_name:?})"
+        ));
+    }
+    if live_rect[2] <= 0 || live_rect[3] <= 0 {
+        return Err("stale_target: element is no longer visible on screen".into());
+    }
+    let ecx = expected_rect[0] + expected_rect[2] / 2;
+    let ecy = expected_rect[1] + expected_rect[3] / 2;
+    let lcx = live_rect[0] + live_rect[2] / 2;
+    let lcy = live_rect[1] + live_rect[3] / 2;
+    if (lcx - ecx).abs() > 48 || (lcy - ecy).abs() > 48 {
+        return Err("stale_target: element moved significantly since observation".into());
+    }
+    Ok(())
 }
 
 pub struct UiaBackend {
@@ -148,7 +189,9 @@ impl UiaBackend {
             let secret = under_password || is_password;
             let control_type = el.CachedControlType().map(|c| c.0).unwrap_or(0);
             let enabled = el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false);
-            let name = el.CachedName().map(|s| s.to_string()).unwrap_or_default();
+            let name = crate::command_dsl::sanitize_invisible(
+                &el.CachedName().map(|s| s.to_string()).unwrap_or_default(),
+            );
             let automation_id = el.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default();
             let r = el.CachedBoundingRectangle().unwrap_or_default();
             let w = (r.right - r.left) as i32;
@@ -178,6 +221,9 @@ impl UiaBackend {
                 self.elements.push(StoredElement {
                     live: el.clone(),
                     is_password: false,
+                    name: name.clone(),
+                    control_type_id: control_type,
+                    screen_rect,
                 });
                 out.push(UiElement {
                     id,
@@ -212,9 +258,41 @@ impl UiaBackend {
         let item = self
             .elements
             .get(idx)
-            .ok_or_else(|| format!("stale or unknown element #{id}"))?;
+            .ok_or_else(|| format!("stale_target: unknown element #{id}"))?;
         if item.is_password {
             return Err("refusing to act on a password field".into());
+        }
+        // Re-verify live COM properties right before acting (Freefall `stale_target` defense)
+        unsafe {
+            let live_pwd = item.live.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false);
+            let live_enabled = item.live.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(true);
+            let live_type = item
+                .live
+                .CurrentControlType()
+                .map(|c| c.0)
+                .unwrap_or(item.control_type_id);
+            let live_name = item
+                .live
+                .CurrentName()
+                .map(|s| crate::command_dsl::sanitize_invisible(&s.to_string()))
+                .unwrap_or_else(|_| item.name.clone());
+            let live_rect = item
+                .live
+                .CurrentBoundingRectangle()
+                .map(|r| [r.left as i32, r.top as i32, (r.right - r.left) as i32, (r.bottom - r.top) as i32])
+                .unwrap_or(item.screen_rect);
+
+            check_stale_snapshot(
+                &item.name,
+                item.control_type_id,
+                item.screen_rect,
+                &live_name,
+                live_type,
+                live_rect,
+                live_enabled,
+                live_pwd,
+            )
+            .map_err(|e| format!("{e} (#{id})"))?;
         }
         Ok(item)
     }

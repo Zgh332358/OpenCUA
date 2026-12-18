@@ -16,6 +16,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use win_cua_core::attention::{self, ScreenSnapshot};
+use win_cua_core::command_dsl::ParsedLine;
 use win_cua_core::vision_onnx::VisionModelStatus;
 use win_cua_core::{
     ActResult, Action, BatchActResult, DisplayInfo, Mode, ObserveOptions, ObserveTimings, OcrLine, SafetyStatus,
@@ -965,17 +966,17 @@ fn start_agent(
                         .map(|mut q| std::mem::take(&mut *q))
                         .unwrap_or_default();
 
-                    // 3) Think (Unified ReAct LLM)
+                    // 3) Freefall-style Line-by-Line Streaming ReAct (executes each line the moment `\n` arrives!)
                     let _ = app.emit(
                         "overlay-status",
-                        serde_json::json!({ "text": format!("第 {step}/{max_steps} 步：自主决策中..."), "stop": false }),
+                        serde_json::json!({ "text": format!("第 {step}/{max_steps} 步：流式决策与实时执行..."), "stop": false }),
                     );
                     emit_event(
                         "thinking",
                         if attached_b64.is_some() {
-                            format!("第 {step} 步：结合 960p 坐标图与历史证据思考下一步...")
+                            format!("第 {step} 步：结合 960p 坐标图与端侧视觉流式决策...")
                         } else {
-                            format!("第 {step} 步：纯文本工具规划中（0 视觉 Token）...")
+                            format!("第 {step} 步：纯文本流式工具规划中（0 视觉 Token）...")
                         },
                     );
 
@@ -983,7 +984,22 @@ fn start_agent(
                         .as_ref()
                         .map(|c| (frame_dims.0, frame_dims.1, c, attached_b64.as_deref(), vis_note.as_str()));
 
-                    let llm_outcome = match agent::call_unified_react(
+                    let mut step_actions: Vec<Action> = Vec::new();
+                    let mut ui_results: Vec<String> = Vec::new();
+                    let mut history_results: Vec<String> = Vec::new();
+                    let mut step_thought = String::new();
+                    let mut highest_risk_level = "low".to_string();
+                    let mut highest_risk_reason = "低风险操作".to_string();
+                    let mut approved_flag: Option<bool> = None;
+                    let mut has_gui_act = false;
+                    let mut has_observe_req = false;
+                    let mut step_act_ms: u64 = 0;
+                    let mut step_aborted_reason: Option<String> = None;
+                    let mut hit_safety_stop = false;
+                    let mut batch_ok = true;
+                    let mut prev_action_kind: u8 = 0; // 1 = focus trigger, 2 = text entry
+
+                    let stream_outcome = match agent::stream_unified_react(
                         &cfg.model,
                         &req.task,
                         req.mode,
@@ -995,8 +1011,189 @@ fn start_agent(
                         app_note.as_deref(),
                         &steering_notes,
                         &cancel,
+                        |line| {
+                            match line {
+                                ParsedLine::Thought(th) => {
+                                    if step_thought.is_empty() {
+                                        step_thought = th;
+                                    }
+                                    true
+                                }
+                                ParsedLine::Done(_) => true,
+                                ParsedLine::Action(act) => {
+                                    // 1) Per-line Risk Classification (Floor + Newline + Zero-Width sanitized)
+                                    let risk = agent::classify_risk(
+                                        std::slice::from_ref(&act),
+                                        &last_elements,
+                                        &step_thought,
+                                        &cfg.safety,
+                                    );
+                                    if risk.level == "high" || (risk.level == "medium" && highest_risk_level == "low") {
+                                        highest_risk_level = risk.level.clone();
+                                        highest_risk_reason = risk.reason.clone();
+                                    }
+
+                                    let need_approval = req.mode != Mode::DryRun
+                                        && !approve_all_run
+                                        && match cfg.safety.approval_policy {
+                                            ApprovalPolicy::Always => true,
+                                            ApprovalPolicy::HighRisk => risk.level == "high",
+                                            ApprovalPolicy::Never => false,
+                                        };
+
+                                    if need_approval {
+                                        #[cfg(windows)]
+                                        let pre_fg = win_cua_core::probe::foreground_window_identity();
+                                        let reply = request_approval_sync(
+                                            &app,
+                                            &pending_approval,
+                                            step,
+                                            &risk.level,
+                                            &risk.reason,
+                                            &step_thought,
+                                            std::slice::from_ref(&act),
+                                            &last_jpeg_b64,
+                                            cfg.safety.approval_timeout_secs,
+                                        );
+                                        match reply.decision {
+                                            ApprovalDecision::ApproveOnce => {
+                                                approved_flag = Some(true);
+                                            }
+                                            ApprovalDecision::ApproveRun => {
+                                                approved_flag = Some(true);
+                                                approve_all_run = true;
+                                            }
+                                            ApprovalDecision::Reject => {
+                                                approved_flag = Some(false);
+                                                let reason = reply.note.unwrap_or_else(|| "用户拒绝了该动作".into());
+                                                step_actions.push(act);
+                                                ui_results.push(format!("REJECTED: {reason}"));
+                                                history_results.push(format!("REJECTED: {reason}"));
+                                                batch_ok = false;
+                                                return false;
+                                            }
+                                            ApprovalDecision::Abort => {
+                                                approved_flag = Some(false);
+                                                step_aborted_reason =
+                                                    Some(reply.note.unwrap_or_else(|| "用户拒绝审批并中止任务".into()));
+                                                return false;
+                                            }
+                                        }
+
+                                        if hid_main {
+                                            if let Some(w) = app.get_webview_window("main") {
+                                                let _ = w.minimize();
+                                            }
+                                            std::thread::sleep(Duration::from_millis(180));
+                                        }
+
+                                        // Freefall TARGET_NOT_IN_FRONT defense: verify original target window
+                                        // actually regained focus before injecting approved keyboard input!
+                                        #[cfg(windows)]
+                                        if matches!(act, Action::Type { .. } | Action::Paste { .. } | Action::Press { .. }) {
+                                            if let Some((fh, fpid, _)) = pre_fg {
+                                                if fpid != std::process::id()
+                                                    && !win_cua_core::probe::ensure_window_in_front(fh, fpid, 500)
+                                                {
+                                                    let msg = "TARGET_NOT_IN_FRONT: 审批后目标窗口未能切回前台，已拒绝输入以防误打到其他窗口".to_string();
+                                                    step_actions.push(act);
+                                                    ui_results.push(format!("FAIL[focus-guard]:{msg}"));
+                                                    history_results.push(format!("FAIL[focus-guard]:{msg}"));
+                                                    batch_ok = false;
+                                                    return false;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 2) Track visual/GUI needs & auto-minimize main window on Drive
+                                    let is_gui = is_gui_interaction_action(&act);
+                                    if is_gui {
+                                        has_gui_act = true;
+                                        if !overlay_shown && cfg.ui.show_overlay_on_run {
+                                            if let Some(ov) = app.get_webview_window("overlay") {
+                                                let _ = ov.set_ignore_cursor_events(true);
+                                                let _ = ov.show();
+                                                overlay_shown = true;
+                                            }
+                                        }
+                                        if !hid_main && cfg.ui.auto_hide_on_drive && req.mode == Mode::Drive {
+                                            if let Some(main_w) = app.get_webview_window("main") {
+                                                let _ = main_w.minimize();
+                                            }
+                                            hid_main = true;
+                                            std::thread::sleep(Duration::from_millis(260));
+                                        }
+                                        if req.mode == Mode::Background && req.target.is_none() {
+                                            emit_event(
+                                                "error",
+                                                "提示：当前为「后台 (Background)」模式且未绑定传统窗口，无法直接点击/打字，请切到「接管 (Drive)」模式".into(),
+                                            );
+                                        }
+                                    }
+                                    match &act {
+                                        Action::ObserveScreen { roi } => {
+                                            has_observe_req = true;
+                                            if let Some(r) = roi {
+                                                pending_roi = Some(*r);
+                                            }
+                                        }
+                                        Action::InspectRegion { x, y, w, h } => {
+                                            has_observe_req = true;
+                                            pending_roi = Some([*x, *y, *w, *h]);
+                                        }
+                                        _ => {}
+                                    }
+
+                                    // 3) Smart inter-line focus settle (160ms after click/focus, 80ms after type before press)
+                                    let is_kb = matches!(act, Action::Type { .. } | Action::Paste { .. } | Action::Press { .. });
+                                    if req.mode != Mode::DryRun {
+                                        if prev_action_kind == 1 && is_kb {
+                                            std::thread::sleep(Duration::from_millis(160));
+                                        } else if prev_action_kind == 2 && matches!(act, Action::Press { .. }) {
+                                            std::thread::sleep(Duration::from_millis(80));
+                                        }
+                                    }
+
+                                    // 4) Execute single streamed line IMMEDIATELY!
+                                    let t_a = Instant::now();
+                                    let (atx, arx) = mpsc::channel();
+                                    let _ = eng.send(EngineCmd::Act(req.mode, act.clone(), atx));
+                                    let res = arx.recv().unwrap_or(ActResult {
+                                        ok: false,
+                                        via: "error".into(),
+                                        message: "引擎执行无响应".into(),
+                                    });
+                                    step_act_ms += t_a.elapsed().as_millis() as u64;
+
+                                    prev_action_kind = match &act {
+                                        Action::Click { .. } | Action::ElementPress { .. } | Action::ElementFocus { .. } => 1,
+                                        Action::Type { .. } | Action::Paste { .. } => 2,
+                                        _ => 0,
+                                    };
+
+                                    let short: String = res.message.chars().take(400).collect();
+                                    let detail: String = res.message.chars().take(2200).collect();
+                                    ui_results.push(format!("{}[{}]:{}", if res.ok { "OK" } else { "FAIL" }, res.via, short));
+                                    history_results.push(format!("{}[{}]:{}", if res.ok { "OK" } else { "FAIL" }, res.via, detail));
+                                    step_actions.push(act);
+
+                                    if res.via == "safety-stop" {
+                                        hit_safety_stop = true;
+                                        batch_ok = false;
+                                        return false;
+                                    }
+                                    if !res.ok {
+                                        batch_ok = false;
+                                        // Stop remaining streamed actions on stale_target / execution error so model re-observes!
+                                        return false;
+                                    }
+                                    true
+                                }
+                            }
+                        },
                     ) {
-                        Ok(d) => d,
+                        Ok(o) => o,
                         Err(e) => {
                             final_status = "error".into();
                             final_summary = format!("第 {step} 步 LLM 调用失败: {e}");
@@ -1004,32 +1201,48 @@ fn start_agent(
                             break;
                         }
                     };
-                    let decision = llm_outcome.decision;
-                    let llm_ms = llm_outcome.total_ms;
+
+                    if step_thought.is_empty() {
+                        step_thought = stream_outcome.thought.clone();
+                    }
+                    let llm_ms = stream_outcome.total_ms;
+
+                    if let Some(abort_msg) = step_aborted_reason {
+                        final_status = "stopped".into();
+                        final_summary = abort_msg;
+                        emit_event("stopped", final_summary.clone());
+                        break;
+                    }
+                    if let Some(div_reason) = stream_outcome.diverged {
+                        emit_event("info", format!("StreamGuard 检测到流分叉（{div_reason}），下一拍重新观察画面"));
+                        has_observe_req = true;
+                    }
 
                     // 4) Done check -> final deliverable report!
-                    if decision.done || decision.actions.is_empty() {
-                        let msg = if !decision.reply.trim().is_empty() {
-                            decision.reply.clone()
-                        } else if !decision.thought.trim().is_empty() {
-                            decision.thought.clone()
+                    if stream_outcome.done && (step_actions.is_empty() || !stream_outcome.reply.trim().is_empty()) {
+                        let msg = if !stream_outcome.reply.trim().is_empty() {
+                            stream_outcome.reply.clone()
+                        } else if !step_thought.trim().is_empty() {
+                            step_thought.clone()
                         } else {
                             "任务已完成".into()
                         };
+                        let mut final_res = ui_results.clone();
+                        final_res.push("OK[deliverable]:已交付最终结论".into());
                         let rec = StepRecord {
                             step,
                             observe_ms,
                             llm_ms,
-                            act_ms: 0,
-                            thought: decision.thought.clone(),
+                            act_ms: step_act_ms,
+                            thought: step_thought.clone(),
                             reply: msg.clone(),
-                            risk_level: "low".into(),
+                            risk_level: highest_risk_level,
                             risk_reason: "自主完成交付".into(),
-                            approved: None,
+                            approved: approved_flag,
                             compression_pct: compressed_opt.as_ref().map(|c| c.stats.compression_pct),
                             tier1_count: compressed_opt.as_ref().map(|c| c.stats.tier1_lossless),
-                            actions: Vec::new(),
-                            results: vec!["OK[deliverable]:已交付最终结论".into()],
+                            actions: step_actions,
+                            results: final_res,
                         };
                         let _ = app.emit("agent-step", &rec);
                         step_records.push(rec);
@@ -1040,162 +1253,15 @@ fn start_agent(
                         break;
                     }
 
-                    // 5) Approval Gate
-                    let risk = agent::classify_risk(&decision.actions, &last_elements, &decision.thought, &cfg.safety);
-                    let need_approval = req.mode != Mode::DryRun
-                        && !approve_all_run
-                        && match cfg.safety.approval_policy {
-                            ApprovalPolicy::Always => true,
-                            ApprovalPolicy::HighRisk => risk.level == "high",
-                            ApprovalPolicy::Never => false,
-                        };
-
-                    let mut approved_flag: Option<bool> = None;
-                    if need_approval {
-                        let reply = request_approval_sync(
-                            &app,
-                            &pending_approval,
-                            step,
-                            &risk.level,
-                            &risk.reason,
-                            &decision.thought,
-                            &decision.actions,
-                            &last_jpeg_b64,
-                            cfg.safety.approval_timeout_secs,
-                        );
-                        match reply.decision {
-                            ApprovalDecision::ApproveOnce => {
-                                approved_flag = Some(true);
-                                if hid_main {
-                                    if let Some(w) = app.get_webview_window("main") {
-                                        let _ = w.minimize();
-                                    }
-                                    std::thread::sleep(Duration::from_millis(200));
-                                }
-                            }
-                            ApprovalDecision::ApproveRun => {
-                                approved_flag = Some(true);
-                                approve_all_run = true;
-                                if hid_main {
-                                    if let Some(w) = app.get_webview_window("main") {
-                                        let _ = w.minimize();
-                                    }
-                                    std::thread::sleep(Duration::from_millis(200));
-                                }
-                            }
-                            ApprovalDecision::Reject => {
-                                let reason = reply.note.unwrap_or_else(|| "用户拒绝了该动作，请换一种更安全的方式".into());
-                                let rec = StepRecord {
-                                    step,
-                                    observe_ms,
-                                    llm_ms,
-                                    act_ms: 0,
-                                    thought: decision.thought.clone(),
-                                    reply: decision.reply.clone(),
-                                    risk_level: risk.level.clone(),
-                                    risk_reason: risk.reason.clone(),
-                                    approved: Some(false),
-                                    compression_pct: compressed_opt.as_ref().map(|c| c.stats.compression_pct),
-                                    tier1_count: compressed_opt.as_ref().map(|c| c.stats.tier1_lossless),
-                                    actions: decision.actions.clone(),
-                                    results: vec![format!("REJECTED: {reason}")],
-                                };
-                                let _ = app.emit("agent-step", &rec);
-                                step_records.push(rec);
-                                history.push(format!("Step {step} REJECTED by user: {reason}"));
-                                last_step_was_gui = false;
-                                continue;
-                            }
-                            ApprovalDecision::Abort => {
-                                final_status = "stopped".into();
-                                final_summary = reply.note.unwrap_or_else(|| "用户拒绝审批并中止任务".into());
-                                emit_event("stopped", final_summary.clone());
-                                break;
-                            }
-                        }
-                    }
-
-                    // 6) Execute Action Batch (headless L1 tools + Drive L2 GUI macro batches)
-                    let has_gui_act = decision.actions.iter().any(is_gui_interaction_action);
-                    let mut has_observe_req = false;
-                    for a in &decision.actions {
-                        match a {
-                            Action::ObserveScreen { roi } => {
-                                has_observe_req = true;
-                                if let Some(r) = roi {
-                                    pending_roi = Some(*r);
-                                }
-                            }
-                            Action::InspectRegion { x, y, w, h } => {
-                                has_observe_req = true;
-                                pending_roi = Some([*x, *y, *w, *h]);
-                            }
-                            _ => {}
-                        }
-                    }
-
-                    if has_gui_act {
-                        if !overlay_shown && cfg.ui.show_overlay_on_run {
-                            if let Some(ov) = app.get_webview_window("overlay") {
-                                let _ = ov.set_ignore_cursor_events(true);
-                                let _ = ov.show();
-                                overlay_shown = true;
-                            }
-                        }
-                        if !hid_main && cfg.ui.auto_hide_on_drive && req.mode == Mode::Drive {
-                            if let Some(main_w) = app.get_webview_window("main") {
-                                let _ = main_w.minimize();
-                            }
-                            hid_main = true;
-                            std::thread::sleep(Duration::from_millis(260));
-                        }
-                        if req.mode == Mode::Background && req.target.is_none() {
-                            emit_event(
-                                "error",
-                                "提示：当前为「后台 (Background)」模式且未绑定传统窗口，无法直接点击/打字，请切到「接管 (Drive)」模式".into(),
-                            );
-                        }
-                    }
-
-                    let t_act = Instant::now();
-                    let (atx, arx) = mpsc::channel();
-                    let _ = eng.send(EngineCmd::ActBatch(req.mode, decision.actions.clone(), atx));
-                    let batch = match arx.recv() {
-                        Ok(b) => b,
-                        Err(_) => {
-                            final_status = "error".into();
-                            final_summary = "引擎执行动作无响应".into();
-                            break;
-                        }
-                    };
-                    let act_ms = t_act.elapsed().as_millis() as u64;
-
-                    let ui_results: Vec<String> = batch
-                        .results
-                        .iter()
-                        .map(|r| {
-                            let short: String = r.message.chars().take(400).collect();
-                            format!("{}[{}]:{}", if r.ok { "OK" } else { "FAIL" }, r.via, short)
-                        })
-                        .collect();
-
-                    let history_results: Vec<String> = batch
-                        .results
-                        .iter()
-                        .map(|r| {
-                            let detail: String = r.message.chars().take(2200).collect();
-                            format!("{}[{}]:{}", if r.ok { "OK" } else { "FAIL" }, r.via, detail)
-                        })
-                        .collect();
-
                     config::append_telemetry(&serde_json::json!({
                         "ts": unix_now(), "run_id": run_id, "task": req.task, "step": step,
-                        "mode": req.mode, "fast_path": false, "unified_react": true, "ok": batch.ok,
+                        "mode": req.mode, "fast_path": false, "unified_react": true, "streaming_dsl": true,
+                        "ok": batch_ok,
                         "observe": obs_timings,
                         "attention": compressed_opt.as_ref().map(|c| &c.stats),
                         "sent_image": attached_b64.is_some(),
-                        "ttft_ms": llm_outcome.ttft_ms, "llm_ms": llm_ms,
-                        "prompt_chars": llm_outcome.prompt_chars, "act_ms": act_ms,
+                        "ttft_ms": stream_outcome.ttft_ms, "llm_ms": llm_ms,
+                        "prompt_chars": stream_outcome.prompt_chars, "act_ms": step_act_ms,
                     }));
 
                     let comp_pct = compressed_opt
@@ -1207,44 +1273,44 @@ fn start_agent(
                         step,
                         observe_ms,
                         llm_ms,
-                        act_ms,
-                        thought: decision.thought.clone(),
-                        reply: decision.reply.clone(),
-                        risk_level: risk.level.clone(),
-                        risk_reason: risk.reason.clone(),
+                        act_ms: step_act_ms,
+                        thought: step_thought.clone(),
+                        reply: stream_outcome.reply.clone(),
+                        risk_level: highest_risk_level,
+                        risk_reason: highest_risk_reason,
                         approved: approved_flag,
                         compression_pct: comp_pct,
                         tier1_count: compressed_opt.as_ref().map(|c| c.stats.tier1_lossless),
-                        actions: decision.actions.clone(),
+                        actions: step_actions.clone(),
                         results: ui_results,
                     };
                     let _ = app.emit("agent-step", &rec);
                     step_records.push(rec);
 
-                    let act_json = serde_json::to_string(&decision.actions).unwrap_or_default();
+                    let act_json = serde_json::to_string(&step_actions).unwrap_or_default();
                     history.push(format!(
                         "Step {step}: thought={:?}, actions={act_json} ->\n{}",
-                        decision.thought,
+                        step_thought,
                         history_results.join("\n")
                     ));
 
-                    if batch.results.iter().any(|r| r.via == "safety-stop") {
+                    if hit_safety_stop {
                         final_status = "stopped".into();
                         final_summary = "触发 Esc×2 急停，任务中止".into();
                         break;
                     }
 
                     // Determine whether next turn needs a live screen observation
-                    need_visual = has_observe_req || has_gui_act;
+                    need_visual = has_observe_req || has_gui_act || !batch_ok;
                     last_step_was_gui = has_gui_act;
 
                     if step == max_steps {
                         final_status = "done".into();
                         final_summary = format!("已达到最大步数 ({max_steps})，任务结束");
-                        if final_answer.is_none() && !decision.thought.trim().is_empty() {
+                        if final_answer.is_none() && !step_thought.trim().is_empty() {
                             final_answer = Some(format!(
                                 "### 已达到最大步数（{max_steps} 步）\n\n最后一步进展：{}\n\n可在设置中适当调大最大步数后继续。",
-                                decision.thought
+                                step_thought
                             ));
                         }
                         break;

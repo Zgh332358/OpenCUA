@@ -13,7 +13,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
+    ShowWindow, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
@@ -107,6 +108,56 @@ pub fn foreground_hwnd() -> HWND {
 }
 
 /// Returns `true` if the given PID is running elevated (Administrator) or inaccessible due to UIPI.
+/// Returns `true` for Windows security/credential/UAC system processes that must NEVER receive automated typing.
+pub fn is_protected_system_process(proc_name: &str) -> bool {
+    let lower = proc_name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "consent.exe" | "credentialuibroker.exe" | "lockapp.exe" | "logonui.exe" | "pickerhost.exe"
+    )
+}
+
+/// Returns `(hwnd, pid, process_name)` of the current foreground window.
+pub fn foreground_window_identity() -> Option<(isize, u32, String)> {
+    let h = unsafe { GetForegroundWindow() };
+    if h.0.is_null() {
+        return None;
+    }
+    let pid = pid_of(h);
+    if pid == 0 {
+        return None;
+    }
+    Some((h.0 as isize, pid, process_name(pid)))
+}
+
+/// Bring `(hwnd_raw, expected_pid)` back to the foreground after an Approval Gate modal and verify
+/// it actually holds focus (Freefall `TARGET_NOT_IN_FRONT` defense).
+pub fn ensure_window_in_front(hwnd_raw: isize, expected_pid: u32, max_wait_ms: u64) -> bool {
+    if hwnd_raw == 0 || expected_pid == 0 {
+        return true;
+    }
+    let target = hwnd(hwnd_raw);
+    unsafe {
+        if IsIconic(target).as_bool() {
+            let _ = ShowWindow(target, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(target);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(max_wait_ms);
+    while std::time::Instant::now() <= deadline {
+        if let Some((_, fg_pid, fg_proc)) = foreground_window_identity() {
+            if is_protected_system_process(&fg_proc) {
+                return false;
+            }
+            if fg_pid == expected_pid {
+                return true;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    false
+}
+
 pub fn is_elevated(pid: u32) -> bool {
     let Some(proc_h) = open_process(pid) else {
         return false;
