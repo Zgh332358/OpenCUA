@@ -26,6 +26,8 @@ pub struct AgentRunRequest {
     pub mode: Mode,
     pub target: Option<String>,
     pub max_steps: Option<usize>,
+    #[serde(default)]
+    pub adaptive_steps: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1014,6 +1016,7 @@ pub fn stream_unified_react<F>(
     mode: Mode,
     step: usize,
     max_steps: usize,
+    budget_line: Option<&str>,
     visual_frame: Option<(u32, u32, &CompressedScreen, Option<&str>, &str)>,
     history: &[String],
     stagnation_warning: Option<&str>,
@@ -1026,9 +1029,10 @@ where
     F: FnMut(ParsedLine) -> bool,
 {
     let mut ctx = String::new();
-    ctx.push_str(&format!(
-        "User Task: {task}\nStep: {step}/{max_steps} | Mode: {mode:?}\n"
-    ));
+    let step_hdr = budget_line
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("Step: {step}/{max_steps}"));
+    ctx.push_str(&format!("User Task: {task}\n{step_hdr} | Mode: {mode:?}\n"));
     if let Some(note) = app_note.filter(|s| !s.trim().is_empty()) {
         ctx.push_str(&format!("Per-App Note: {}\n", sanitize_invisible(note)));
     }

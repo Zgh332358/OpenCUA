@@ -17,6 +17,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use win_cua_core::attention::{self, ScreenSnapshot};
 use win_cua_core::command_dsl::ParsedLine;
+use win_cua_core::step_governor::{HARD_MAX_STEPS, ObservationVerdict, StepGovernor, StepTransition};
 use win_cua_core::vision_onnx::VisionModelStatus;
 use win_cua_core::{
     ActResult, Action, BatchActResult, DisplayInfo, Mode, ObserveOptions, ObserveTimings, OcrLine, SafetyStatus,
@@ -673,7 +674,9 @@ fn start_agent(
     std::thread::Builder::new()
         .name("win-cua-agent-loop".into())
         .spawn(move || {
-            let max_steps = req.max_steps.unwrap_or(cfg.model.max_steps).clamp(1, 30);
+            let initial_steps = req.max_steps.unwrap_or(cfg.model.max_steps).clamp(1, HARD_MAX_STEPS);
+            let adaptive_steps = req.adaptive_steps.unwrap_or(cfg.model.adaptive_steps);
+            let mut governor = StepGovernor::new(initial_steps, adaptive_steps);
             let mut history: Vec<String> = Vec::new();
             let mut step_records: Vec<StepRecord> = Vec::new();
             let mut approve_all_run = false;
@@ -758,7 +761,7 @@ fn start_agent(
                 let mut need_visual = needs_initial_screen_observation(&req.task, req.target.as_deref());
                 let mut pending_roi: Option<[i32; 4]> = None;
                 let mut last_step_was_gui = false;
-                let mut stagnant_gui_steps: u8 = 0;
+                let mut last_obs_changed = true;
                 let mut stagnation_warning: Option<String> = None;
                 let mut last_elements: Vec<UiElement> = Vec::new();
                 let mut last_jpeg_b64 = String::new();
@@ -773,7 +776,10 @@ fn start_agent(
                 intent_json = Some(unified_plan.clone());
                 let _ = app.emit("agent-intent", &unified_plan);
 
-                for step in 1..=max_steps {
+                let mut step: usize = 0;
+                loop {
+                    step += 1;
+                    let cur_budget = governor.current_budget();
                     while paused.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_millis(120));
                     }
@@ -828,7 +834,7 @@ fn start_agent(
 
                         let _ = app.emit(
                             "overlay-status",
-                            serde_json::json!({ "text": format!("第 {step}/{max_steps} 步：960p 坐标标尺采屏"), "stop": false }),
+                            serde_json::json!({ "text": format!("第 {step}/{cur_budget} 步：960p 坐标标尺采屏"), "stop": false }),
                         );
 
                         let obs_opts = ObserveOptions {
@@ -862,8 +868,8 @@ fn start_agent(
                             }
                         };
 
-                        // Stagnation Guard: if previous step executed GUI click/type and frame didn't change,
-                        // give slow SPA pages one brief 350ms grace re-check before counting stagnation.
+                        // Smart StepGovernor Stagnation Guard: if previous step executed GUI click/type and
+                        // frame didn't change, give slow SPA pages one brief 350ms grace re-check before counting stagnation.
                         if last_step_was_gui && !obs.changed && req.mode != Mode::DryRun {
                             std::thread::sleep(Duration::from_millis(350));
                             let (otx_r, orx_r) = mpsc::channel();
@@ -871,28 +877,25 @@ fn start_agent(
                             if let Ok(Ok(obs2)) = orx_r.recv() {
                                 obs = obs2;
                             }
-                            if !obs.changed {
-                                stagnant_gui_steps = stagnant_gui_steps.saturating_add(1);
-                                if stagnant_gui_steps >= 3 {
-                                    final_status = "stopped".into();
-                                    final_summary = "连续 3 步桌面操作后画面无变化，已自动停滞熔断以避免死循环（请检查是否存在登录弹窗、验证码或坐标偏差）".into();
-                                    final_answer = Some(format!(
-                                        "### 任务已自动停滞保护中止\n\n- 原因：{}\n- 建议：检查目标页面是否弹出登录框或验证码，处理后可重新运行。",
-                                        final_summary
-                                    ));
-                                    emit_event("stopped", final_summary.clone());
-                                    break;
-                                }
-                                stagnation_warning = Some(format!(
-                                    "Your previous GUI action did NOT change the screen (stagnant count={stagnant_gui_steps}/3). Re-read the 100px coordinate ruler grid carefully, adjust (x, y), or call `inspect_region` to zoom in. If blocked by a login modal/CAPTCHA, stop and inform the user."
-                                ));
-                            } else {
-                                stagnant_gui_steps = 0;
+                        }
+                        last_obs_changed = obs.changed;
+                        match governor.on_screen_observation(last_step_was_gui, obs.changed, req.mode == Mode::DryRun) {
+                            ObservationVerdict::Ok => {
                                 stagnation_warning = None;
                             }
-                        } else if obs.changed {
-                            stagnant_gui_steps = 0;
-                            stagnation_warning = None;
+                            ObservationVerdict::Warn(warn) => {
+                                stagnation_warning = Some(warn);
+                            }
+                            ObservationVerdict::CircuitBreak(reason) => {
+                                final_status = "stopped".into();
+                                final_summary = reason;
+                                final_answer = Some(format!(
+                                    "### 任务已由智能步数调控自动熔断\n\n- 原因：{}\n- 建议：检查目标页面是否弹出登录框或验证码，处理后可重新运行。",
+                                    final_summary
+                                ));
+                                emit_event("stopped", final_summary.clone());
+                                break;
+                            }
                         }
 
                         observe_ms = obs.elapsed_ms;
@@ -971,7 +974,7 @@ fn start_agent(
                     // 3) Freefall-style Line-by-Line Streaming ReAct (executes each line the moment `\n` arrives!)
                     let _ = app.emit(
                         "overlay-status",
-                        serde_json::json!({ "text": format!("第 {step}/{max_steps} 步：流式决策与实时执行..."), "stop": false }),
+                        serde_json::json!({ "text": format!("第 {step}/{cur_budget} 步：流式决策与实时执行..."), "stop": false }),
                     );
                     emit_event(
                         "thinking",
@@ -1001,12 +1004,14 @@ fn start_agent(
                     let mut batch_ok = true;
                     let mut prev_action_kind: u8 = 0; // 1 = focus trigger, 2 = text entry
 
+                    let budget_prompt_line = governor.prompt_budget_line(step);
                     let stream_outcome = match agent::stream_unified_react(
                         &cfg.model,
                         &req.task,
                         req.mode,
                         step,
-                        max_steps,
+                        cur_budget,
+                        Some(&budget_prompt_line),
                         visual_arg,
                         &history,
                         stagnation_warning.as_deref(),
@@ -1312,16 +1317,46 @@ fn start_agent(
                     need_visual = has_observe_req || has_gui_act || !batch_ok;
                     last_step_was_gui = has_gui_act;
 
-                    if step == max_steps {
-                        final_status = "done".into();
-                        final_summary = format!("已达到最大步数 ({max_steps})，任务结束");
-                        if final_answer.is_none() && !step_thought.trim().is_empty() {
-                            final_answer = Some(format!(
-                                "### 已达到最大步数（{max_steps} 步）\n\n最后一步进展：{}\n\n可在设置中适当调大最大步数后继续。",
-                                step_thought
-                            ));
+                    let made_progress = batch_ok && !step_actions.is_empty() && (!has_gui_act || last_obs_changed);
+                    match governor.record_step_outcome(step, &act_json, batch_ok, made_progress) {
+                        StepTransition::Continue => {}
+                        StepTransition::Warn(warn) => {
+                            stagnation_warning = Some(warn);
                         }
-                        break;
+                        StepTransition::Extended {
+                            new_budget,
+                            hard_cap,
+                            extensions,
+                        } => {
+                            emit_event(
+                                "info",
+                                format!(
+                                    "智能步数调控（第 {extensions} 次续步）：任务仍在有效推进，步数上限自动扩展至 {new_budget} 步（硬上限 {hard_cap}）"
+                                ),
+                            );
+                        }
+                        StepTransition::CircuitBreak(reason) => {
+                            final_status = "stopped".into();
+                            final_summary = reason;
+                            final_answer = Some(format!(
+                                "### 任务已由智能步数调控自动熔断\n\n- 原因：{}\n- 最后一步进展：{}\n",
+                                final_summary,
+                                if step_thought.trim().is_empty() { "无" } else { step_thought.trim() }
+                            ));
+                            emit_event("stopped", final_summary.clone());
+                            break;
+                        }
+                        StepTransition::BudgetReached { final_budget } => {
+                            final_status = "done".into();
+                            final_summary = format!("已达到最大步数 ({final_budget})，任务结束");
+                            if final_answer.is_none() && !step_thought.trim().is_empty() {
+                                final_answer = Some(format!(
+                                    "### 已达到最大步数（{final_budget} 步）\n\n最后一步进展：{}\n\n可在设置中调大步数上限（最高 {HARD_MAX_STEPS} 步）或开启「智能步数调控」。",
+                                    step_thought
+                                ));
+                            }
+                            break;
+                        }
                     }
 
                     if has_gui_act && req.mode != Mode::DryRun {

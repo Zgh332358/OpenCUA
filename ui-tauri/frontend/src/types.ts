@@ -9,6 +9,7 @@ export interface ModelConfig {
   temperature: number;
   send_image: boolean;
   max_steps: number;
+  adaptive_steps?: boolean;
 }
 
 export interface SafetyConfig {

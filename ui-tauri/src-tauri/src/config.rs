@@ -33,6 +33,8 @@ pub struct ModelConfig {
     pub temperature: f32,
     pub send_image: bool,
     pub max_steps: usize,
+    #[serde(default = "default_true")]
+    pub adaptive_steps: bool,
 }
 
 impl Default for ModelConfig {
@@ -44,7 +46,8 @@ impl Default for ModelConfig {
             model: "gpt-4o-mini".into(),
             temperature: 0.1,
             send_image: true,
-            max_steps: 12,
+            max_steps: 30,
+            adaptive_steps: true,
         }
     }
 }

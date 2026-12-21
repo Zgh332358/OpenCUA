@@ -79,7 +79,8 @@ const DEFAULT_CONFIG: HarnessConfig = {
     model: 'gpt-4o-mini',
     temperature: 0.1,
     send_image: true,
-    max_steps: 12,
+    max_steps: 30,
+    adaptive_steps: true,
   },
   safety: {
     allow_drive: true,
@@ -469,7 +470,13 @@ function MainApp({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => 
     setPage('workspace');
     try {
       await invoke('start_agent', {
-        req: { task, mode, target: target || null, max_steps: config.model.max_steps },
+        req: {
+          task,
+          mode,
+          target: target || null,
+          max_steps: config.model.max_steps,
+          adaptive_steps: config.model.adaptive_steps ?? true,
+        },
       });
     } catch (e) {
       setRunning(false);

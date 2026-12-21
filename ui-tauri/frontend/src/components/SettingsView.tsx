@@ -467,20 +467,49 @@ export const SettingsView: React.FC<Props> = ({ config, onSaved, notify }) => {
                       }
                     />
                   </Field>
-                  <Field label="单次任务最大步数 (1–30)">
-                    <Input
-                      type="number"
-                      min={1}
-                      max={30}
-                      value={String(draft.model.max_steps)}
-                      onChange={(_, d) =>
-                        updateDraft((p) => ({
-                          ...p,
-                          model: { ...p.model, max_steps: Math.max(1, Math.min(30, Number(d.value) || 10)) },
-                        }))
-                      }
-                    />
+                  <Field label="单次任务最大步数 (1–100)">
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={100}
+                        style={{ flex: 1 }}
+                        value={String(draft.model.max_steps)}
+                        onChange={(_, d) =>
+                          updateDraft((p) => ({
+                            ...p,
+                            model: { ...p.model, max_steps: Math.max(1, Math.min(100, Number(d.value) || 30)) },
+                          }))
+                        }
+                      />
+                      <Button
+                        size="small"
+                        appearance={draft.model.max_steps === 100 ? 'primary' : 'secondary'}
+                        onClick={() =>
+                          updateDraft((p) => ({ ...p, model: { ...p.model, max_steps: 100 } }))
+                        }
+                      >
+                        拉满 100
+                      </Button>
+                    </div>
                   </Field>
+                </div>
+
+                <div className={styles.settingRow}>
+                  <div>
+                    <Body1 block style={{ fontWeight: 500 }}>
+                      智能步数调控（自动续步 + 防死循环熔断）
+                    </Body1>
+                    <Caption1 style={{ color: tokens.colorNeutralForeground3 }}>
+                      任务仍在有效推进时按 +15 步自动续步至硬上限 100 步；若连续 4 步无画面变化或重复相同动作则自动熔断止损，临近上限自动提醒模型收尾交付
+                    </Caption1>
+                  </div>
+                  <Switch
+                    checked={draft.model.adaptive_steps ?? true}
+                    onChange={(_, d) =>
+                      updateDraft((p) => ({ ...p, model: { ...p.model, adaptive_steps: d.checked } }))
+                    }
+                  />
                 </div>
 
                 <div className={styles.settingRow}>
