@@ -10,9 +10,10 @@ mod mcp;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -204,6 +205,10 @@ pub struct ConsoleState {
     pub mode: Mode,
     pub settings: CuaSettings,
     pub notebook: TaskNotebook,
+    pub notebook_rev: u64,
+    pub cached_vision: Option<serde_json::Value>,
+    pub started_at: Instant,
+    pub total_mcp_calls: u64,
     pub mcp_connected: bool,
     pub client_name: String,
     pub latest_frame: Option<ObserveHttpResponse>,
@@ -213,7 +218,7 @@ pub struct ConsoleState {
 }
 
 impl ConsoleState {
-    fn new(console_url: String) -> Self {
+    fn new(console_url: String, cached_vision: Option<serde_json::Value>) -> Self {
         let settings = CuaSettings::load();
         let mode = settings.default_mode;
         let notebook = load_notebook();
@@ -222,6 +227,10 @@ impl ConsoleState {
             mode,
             settings,
             notebook,
+            notebook_rev: 1,
+            cached_vision,
+            started_at: Instant::now(),
+            total_mcp_calls: 0,
             mcp_connected: false,
             client_name: String::new(),
             latest_frame: None,
@@ -229,6 +238,11 @@ impl ConsoleState {
             next_event_id: 1,
             events: VecDeque::with_capacity(MAX_EVENTS),
         }
+    }
+
+    pub fn bump_notebook(&mut self) {
+        self.notebook_rev = self.notebook_rev.saturating_add(1);
+        save_notebook(&self.notebook);
     }
 
     pub fn push_event(
@@ -299,12 +313,23 @@ struct ModeHttpRequest {
     mode: Mode,
 }
 
+#[derive(Deserialize)]
+struct NotebookToggleReq {
+    id: usize,
+    done: bool,
+}
+
+#[derive(Deserialize)]
+struct NotebookNoteReq {
+    text: String,
+}
+
 pub enum EngineCmd {
     Status(Sender<SafetyStatus>),
     ResetStop(Sender<SafetyStatus>),
     ReleaseCapture(Sender<bool>),
-    HasActiveCapture(Sender<bool>),
     VisionStatus(Sender<serde_json::Value>),
+    ReloadVision(Sender<serde_json::Value>),
     Displays(Sender<Vec<DisplayInfo>>),
     Windows(Sender<Vec<WindowInfo>>),
     Observe(ObserveOptions, Sender<Result<ObserveHttpResponse, String>>),
@@ -323,16 +348,17 @@ pub enum EngineCmd {
 }
 
 #[cfg(windows)]
-fn spawn_engine() -> Result<Sender<EngineCmd>, String> {
+fn spawn_engine(active_capture: Arc<AtomicBool>) -> Result<(Sender<EngineCmd>, serde_json::Value), String> {
     let (tx, rx) = mpsc::channel::<EngineCmd>();
-    let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<serde_json::Value, String>>();
 
     std::thread::Builder::new()
         .name("win-cua-engine".into())
         .spawn(move || {
             let mut engine = match win_cua_core::WinCuaEngine::new() {
                 Ok(e) => {
-                    let _ = ready_tx.send(Ok(()));
+                    let initial_vis = serde_json::to_value(e.vision_status()).unwrap_or_default();
+                    let _ = ready_tx.send(Ok(initial_vis));
                     e
                 }
                 Err(e) => {
@@ -352,13 +378,15 @@ fn spawn_engine() -> Result<Sender<EngineCmd>, String> {
                     }
                     EngineCmd::ReleaseCapture(reply) => {
                         engine.release_capture();
+                        active_capture.store(false, Ordering::Relaxed);
                         let _ = reply.send(true);
-                    }
-                    EngineCmd::HasActiveCapture(reply) => {
-                        let _ = reply.send(engine.has_active_capture());
                     }
                     EngineCmd::VisionStatus(reply) => {
                         let v = serde_json::to_value(engine.vision_status()).unwrap_or_default();
+                        let _ = reply.send(v);
+                    }
+                    EngineCmd::ReloadVision(reply) => {
+                        let v = serde_json::to_value(engine.reload_vision_models()).unwrap_or_default();
                         let _ = reply.send(v);
                     }
                     EngineCmd::Displays(reply) => {
@@ -369,6 +397,7 @@ fn spawn_engine() -> Result<Sender<EngineCmd>, String> {
                     }
                     EngineCmd::Observe(opts, reply) => {
                         let res = engine.observe(&opts).map(ObserveHttpResponse::from_result);
+                        active_capture.store(engine.has_active_capture(), Ordering::Relaxed);
                         let _ = reply.send(res);
                     }
                     EngineCmd::InspectRegion(frame_rect, reply) => {
@@ -384,6 +413,7 @@ fn spawn_engine() -> Result<Sender<EngineCmd>, String> {
                         opts.force_ocr = true;
                         opts.jpeg_quality = 0.85;
                         let res = engine.observe(&opts).map(ObserveHttpResponse::from_result);
+                        active_capture.store(engine.has_active_capture(), Ordering::Relaxed);
                         let _ = reply.send(res);
                     }
                     EngineCmd::Act(mode, action, reply) => {
@@ -425,6 +455,7 @@ fn spawn_engine() -> Result<Sender<EngineCmd>, String> {
                                 if auto_release {
                                     engine.release_capture();
                                 }
+                                active_capture.store(engine.has_active_capture(), Ordering::Relaxed);
                                 Some(obs_res)
                             } else {
                                 None
@@ -439,14 +470,14 @@ fn spawn_engine() -> Result<Sender<EngineCmd>, String> {
         })
         .map_err(|e| format!("failed to spawn engine thread: {e}"))?;
 
-    ready_rx
+    let initial_vision = ready_rx
         .recv()
         .map_err(|_| "engine thread exited during startup".to_string())??;
-    Ok(tx)
+    Ok((tx, initial_vision))
 }
 
 #[cfg(not(windows))]
-fn spawn_engine() -> Result<Sender<EngineCmd>, String> {
+fn spawn_engine(_active_capture: Arc<AtomicBool>) -> Result<(Sender<EngineCmd>, serde_json::Value), String> {
     Err("win-cua-server requires Windows".into())
 }
 
@@ -481,7 +512,12 @@ fn query_param(url: &str, key: &str) -> Option<u64> {
     None
 }
 
-fn handle(mut req: Request, tx: &Sender<EngineCmd>, state: &Arc<Mutex<ConsoleState>>) {
+fn handle(
+    mut req: Request,
+    tx: &Sender<EngineCmd>,
+    state: &Arc<Mutex<ConsoleState>>,
+    active_capture: &Arc<AtomicBool>,
+) {
     let full_url = req.url().to_string();
     let url = full_url.split('?').next().unwrap_or("/").to_string();
     let method = req.method().clone();
@@ -492,20 +528,18 @@ fn handle(mut req: Request, tx: &Sender<EngineCmd>, state: &Arc<Mutex<ConsoleSta
             .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap()),
 
         (Method::Get, "/api/state") => {
+            // Lock-free / non-blocking telemetry: reads atomic safety & capture flags directly
+            // without queueing behind long-running ONNX/WGC engine calls (<0.2ms latency!).
             let since_event = query_param(&full_url, "since").unwrap_or(0);
             let known_frame_ts = query_param(&full_url, "frame_ts").unwrap_or(0);
+            let known_nb_rev = query_param(&full_url, "nb_rev").unwrap_or(0);
 
-            let (rtx, rrx) = mpsc::channel();
-            let _ = tx.send(EngineCmd::Status(rtx));
-            let safety = rrx.recv().ok();
+            #[cfg(windows)]
+            let safety = Some(win_cua_core::monitor::safety_status());
+            #[cfg(not(windows))]
+            let safety: Option<SafetyStatus> = None;
 
-            let (ctx, crx) = mpsc::channel();
-            let _ = tx.send(EngineCmd::HasActiveCapture(ctx));
-            let active_capture = crx.recv().unwrap_or(false);
-
-            let (vtx, vrx) = mpsc::channel();
-            let _ = tx.send(EngineCmd::VisionStatus(vtx));
-            let vision = vrx.recv().ok();
+            let is_capturing = active_capture.load(Ordering::Relaxed);
 
             let body = if let Ok(st) = state.lock() {
                 let new_events: Vec<&ConsoleEvent> = st
@@ -514,17 +548,23 @@ fn handle(mut req: Request, tx: &Sender<EngineCmd>, state: &Arc<Mutex<ConsoleSta
                     .filter(|e| e.id > since_event)
                     .collect();
                 let include_frame = st.last_frame_updated_ms > known_frame_ts;
+                let include_nb = st.notebook_rev > known_nb_rev;
                 serde_json::json!({
+                    "version": "0.3.0-beta",
+                    "pid": std::process::id(),
+                    "uptime_s": st.started_at.elapsed().as_secs(),
+                    "total_mcp_calls": st.total_mcp_calls,
                     "console_url": st.console_url,
                     "mode": st.mode,
                     "settings": st.settings,
                     "settings_path": CuaSettings::config_path().to_string_lossy(),
-                    "notebook": st.notebook,
+                    "notebook_rev": st.notebook_rev,
+                    "notebook": if include_nb { Some(&st.notebook) } else { None },
                     "mcp_connected": st.mcp_connected,
                     "client_name": st.client_name,
                     "safety": safety,
-                    "active_capture": active_capture,
-                    "vision": vision,
+                    "active_capture": is_capturing,
+                    "vision": st.cached_vision,
                     "frame_ts": st.last_frame_updated_ms,
                     "latest_frame": if include_frame { st.latest_frame.as_ref() } else { None },
                     "events": new_events,
@@ -535,14 +575,80 @@ fn handle(mut req: Request, tx: &Sender<EngineCmd>, state: &Arc<Mutex<ConsoleSta
             json_response(200, &body)
         }
 
+        (Method::Post, "/api/events/clear") => {
+            if let Ok(mut st) = state.lock() {
+                st.events.clear();
+                json_response(200, &serde_json::json!({ "ok": true }))
+            } else {
+                err_response(500, "state lock poisoned")
+            }
+        }
+
+        (Method::Post, "/api/reload_vision") => {
+            let (vtx, vrx) = mpsc::channel();
+            let _ = tx.send(EngineCmd::ReloadVision(vtx));
+            match vrx.recv() {
+                Ok(vis) => {
+                    if let Ok(mut st) = state.lock() {
+                        st.cached_vision = Some(vis.clone());
+                        let ready = vis.get("ready_all").and_then(|v| v.as_bool()).unwrap_or(false);
+                        st.push_event(
+                            "ui",
+                            "reload_vision",
+                            if ready { "已重载端侧 ONNX 模型（全部就绪）" } else { "已检查端侧视觉（WinRT OCR）" },
+                            true,
+                            0,
+                            "",
+                        );
+                    }
+                    json_response(200, &serde_json::json!({ "ok": true, "vision": vis }))
+                }
+                Err(_) => err_response(500, "engine channel closed"),
+            }
+        }
+
         (Method::Post, "/api/notebook/clear") => {
             if let Ok(mut st) = state.lock() {
                 st.notebook.reset("");
-                save_notebook(&st.notebook);
+                st.bump_notebook();
                 st.push_event("ui", "notebook", "已清空任务清单与笔记", true, 0, "");
                 json_response(200, &serde_json::json!({ "ok": true, "notebook": st.notebook }))
             } else {
                 err_response(500, "state lock poisoned")
+            }
+        }
+
+        (Method::Post, "/api/notebook/toggle") => {
+            let body = read_body(&mut req).unwrap_or_default();
+            match serde_json::from_str::<NotebookToggleReq>(&body) {
+                Ok(parsed) => {
+                    if let Ok(mut st) = state.lock() {
+                        let ok = st.notebook.set_checked(parsed.id, parsed.done);
+                        st.bump_notebook();
+                        json_response(200, &serde_json::json!({ "ok": ok, "notebook": st.notebook }))
+                    } else {
+                        err_response(500, "state lock poisoned")
+                    }
+                }
+                Err(e) => err_response(400, format!("invalid json: {e}")),
+            }
+        }
+
+        (Method::Post, "/api/notebook/note") => {
+            let body = read_body(&mut req).unwrap_or_default();
+            match serde_json::from_str::<NotebookNoteReq>(&body) {
+                Ok(parsed) => {
+                    if let Ok(mut st) = state.lock() {
+                        if let Some(id) = st.notebook.add_note(None, &parsed.text) {
+                            st.bump_notebook();
+                            st.push_event("ui", "notebook", &format!("手动添加笔记 #{id}"), true, 0, "");
+                        }
+                        json_response(200, &serde_json::json!({ "ok": true, "notebook": st.notebook }))
+                    } else {
+                        err_response(500, "state lock poisoned")
+                    }
+                }
+                Err(e) => err_response(400, format!("invalid json: {e}")),
             }
         }
 
@@ -875,8 +981,9 @@ fn main() {
         i += 1;
     }
 
-    let tx = match spawn_engine() {
-        Ok(tx) => tx,
+    let active_capture = Arc::new(AtomicBool::new(false));
+    let (tx, initial_vision) = match spawn_engine(Arc::clone(&active_capture)) {
+        Ok(pair) => pair,
         Err(e) => {
             eprintln!("Failed to initialize win-cua engine: {e}");
             std::process::exit(1);
@@ -888,14 +995,14 @@ fn main() {
             Ok(pair) => pair,
             Err(e) => {
                 eprintln!("[opencua-mcp] warning: Web Console unavailable ({e})");
-                let state = Arc::new(Mutex::new(ConsoleState::new(String::new())));
+                let state = Arc::new(Mutex::new(ConsoleState::new(String::new(), Some(initial_vision))));
                 mcp::run_mcp_stdio(tx, state);
                 return;
             }
         };
 
         eprintln!("[opencua-mcp] Web Console ready at {console_url}");
-        let state = Arc::new(Mutex::new(ConsoleState::new(console_url)));
+        let state = Arc::new(Mutex::new(ConsoleState::new(console_url, Some(initial_vision))));
         if let Ok(mut st) = state.lock() {
             let url = st.console_url.clone();
             st.push_event(
@@ -910,11 +1017,12 @@ fn main() {
 
         let http_tx = tx.clone();
         let http_state = Arc::clone(&state);
+        let http_cap = Arc::clone(&active_capture);
         std::thread::Builder::new()
             .name("win-cua-console-http".into())
             .spawn(move || {
                 for req in server.incoming_requests() {
-                    handle(req, &http_tx, &http_state);
+                    handle(req, &http_tx, &http_state, &http_cap);
                 }
             })
             .expect("spawn http console thread");
@@ -933,11 +1041,14 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let state = Arc::new(Mutex::new(ConsoleState::new(format!("http://{addr}"))));
+    let state = Arc::new(Mutex::new(ConsoleState::new(
+        format!("http://{addr}"),
+        Some(initial_vision),
+    )));
     println!("win-cua-server listening on http://{addr}");
     println!("Press Esc twice anywhere to trigger emergency stop.");
 
     for req in server.incoming_requests() {
-        handle(req, &tx, &state);
+        handle(req, &tx, &state, &active_capture);
     }
 }

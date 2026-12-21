@@ -18,6 +18,9 @@
 ### Step Code 插件版与右侧控制台（`win-cua-server` · `stepcode-CUA v0.3.0-beta`）
 - 新增第 8 个 MCP 工具 **`cua_notebook`**（支持 `reset` / `set_plan` / `check` / `add_note` / `get`，自动持久化至 `%APPDATA%\WinCUA\plugin_notebook.json`），防止长任务触发 Step Code 上下文 Compaction 后洗丢关键事实。
 - 右侧 Web 控制台新增 **「进度与笔记」** 实时看板（进度条 + 清单勾选状态 + 无损笔记列表 + 一键复制/清空）。
+- **进程无锁高并发优化与 Google Material Design 3 控制台重构（`win-cua-server`）**：
+  - `/api/state` 彻底移除阻塞引擎线程的 3 次同步 channel 往返，改为无锁原子读取急停/采屏态 + 启动缓存端侧视觉态 + `notebook_rev` 增量跳过，MCP 执行重负载 OCR/点击期间控制台丝滑不卡顿；新增 `pid` / `uptime_s` / `total_mcp_calls` 实时遥测，以及 `/api/reload_vision`、`/api/events/clear`、`/api/notebook/toggle`、`/api/notebook/note` 交互接口。
+  - 右侧 Web 控制台完全重构为 **Google Material Design 3 / Google AI Studio 风格**：MD3 表面层级、矢量图标、分段胶囊按钮、MD3 拨动开关与底部 Snackbar 自动保存、元素检查器**悬停实时高亮画面边界框**（类似 Chrome DevTools）、画布点击涟漪反馈、可勾选清单与手动补记笔记。
 - 全仓单元测试增至 **29 / 29 全部通过**。
 
 ---

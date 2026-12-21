@@ -349,6 +349,9 @@ fn handle_tool_call(
     state: &Arc<Mutex<ConsoleState>>,
 ) -> Value {
     let t0 = Instant::now();
+    if let Ok(mut st) = state.lock() {
+        st.total_mcp_calls = st.total_mcp_calls.saturating_add(1);
+    }
     match name {
         "cua_console_info" => {
             let (rtx, rrx) = std::sync::mpsc::channel();
@@ -731,7 +734,7 @@ fn handle_tool_call(
                             .collect();
                         st.notebook.set_plan(items);
                     }
-                    crate::save_notebook(&st.notebook);
+                    st.bump_notebook();
                     ev_summary = format!("初始化笔记本（{} 项清单）", st.notebook.checklist.len());
                 }
                 "set_plan" => {
@@ -745,14 +748,14 @@ fn handle_tool_call(
                         })
                         .unwrap_or_default();
                     let n = st.notebook.set_plan(items);
-                    crate::save_notebook(&st.notebook);
+                    st.bump_notebook();
                     ev_summary = format!("更新任务清单（共 {n} 项）");
                 }
                 "check" => {
                     let id = args.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                     let done = args.get("done").and_then(|v| v.as_bool()).unwrap_or(true);
                     let ok = st.notebook.set_checked(id, done);
-                    crate::save_notebook(&st.notebook);
+                    st.bump_notebook();
                     let (d, tot) = st.notebook.completion_stats();
                     ev_summary = if ok {
                         format!("勾选清单 #{id}={}（进度 {d}/{tot}）", if done { "完成" } else { "待办" })
@@ -766,7 +769,7 @@ fn handle_tool_call(
                         return tool_err("add_note requires non-empty `text`");
                     }
                     let nid = st.notebook.add_note(None, text).unwrap_or(0);
-                    crate::save_notebook(&st.notebook);
+                    st.bump_notebook();
                     ev_summary = format!("记录笔记 #{nid}: {}", truncate_chars(text, 56));
                 }
                 "get" => {
