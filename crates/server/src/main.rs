@@ -7,6 +7,7 @@
 //!   `http://127.0.0.1:<port>` for embedding inside Step Code's right-hand Browser tab (`Ctrl+T`).
 
 mod mcp;
+mod trace;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -93,6 +94,9 @@ pub struct CuaSettings {
     pub enable_onnx_vision: bool,
     /// When true, MCP `cua_act` waits for UI settle and returns the fresh screenshot atomically (halves round-trips).
     pub act_return_screenshot: bool,
+    /// When true, automatically captures ONLY the focused target window (e.g. WeChat) for 4x sharper Chinese text
+    /// and zero Step Code infinite-mirror distraction.
+    pub auto_window_capture: bool,
     pub act_settle_ms: u64,
     pub poll_interval_ms: u64,
 }
@@ -102,13 +106,14 @@ impl Default for CuaSettings {
         Self {
             default_mode: Mode::Drive,
             auto_release_capture: true,
-            max_width: 960,
-            jpeg_quality: 0.72,
+            max_width: 1280,
+            jpeg_quality: 0.82,
             draw_grid: true,
             draw_som: false,
             draw_last_click: true,
             enable_onnx_vision: true,
             act_return_screenshot: true,
+            auto_window_capture: true,
             act_settle_ms: 250,
             poll_interval_ms: 700,
         }
@@ -206,6 +211,8 @@ pub struct ConsoleState {
     pub settings: CuaSettings,
     pub notebook: TaskNotebook,
     pub notebook_rev: u64,
+    pub tracer: trace::McpTracer,
+    pub active_capture_target: Option<String>,
     pub cached_vision: Option<serde_json::Value>,
     pub started_at: Instant,
     pub total_mcp_calls: u64,
@@ -228,6 +235,8 @@ impl ConsoleState {
             settings,
             notebook,
             notebook_rev: 1,
+            tracer: trace::McpTracer::new(),
+            active_capture_target: None,
             cached_vision,
             started_at: Instant::now(),
             total_mcp_calls: 0,
@@ -451,7 +460,16 @@ fn spawn_engine(active_capture: Arc<AtomicBool>) -> Result<(Sender<EngineCmd>, s
                                         std::thread::sleep(std::time::Duration::from_millis(wait_ms));
                                     }
                                 }
-                                let obs_res = engine.observe(&opts).map(ObserveHttpResponse::from_result);
+                                let obs_res = match engine.observe(&opts) {
+                                    Ok(o) => Ok(ObserveHttpResponse::from_result(o)),
+                                    Err(_) if opts.target.is_some() => {
+                                        // Graceful fallback to full screen if window-scoped capture couldn't bind yet.
+                                        let mut fallback_opts = opts.clone();
+                                        fallback_opts.target = None;
+                                        engine.observe(&fallback_opts).map(ObserveHttpResponse::from_result)
+                                    }
+                                    Err(e) => Err(e),
+                                };
                                 if auto_release {
                                     engine.release_capture();
                                 }
@@ -550,7 +568,7 @@ fn handle(
                 let include_frame = st.last_frame_updated_ms > known_frame_ts;
                 let include_nb = st.notebook_rev > known_nb_rev;
                 serde_json::json!({
-                    "version": "0.3.0-beta",
+                    "version": "0.3.2-beta",
                     "pid": std::process::id(),
                     "uptime_s": st.started_at.elapsed().as_secs(),
                     "total_mcp_calls": st.total_mcp_calls,
@@ -558,6 +576,8 @@ fn handle(
                     "mode": st.mode,
                     "settings": st.settings,
                     "settings_path": CuaSettings::config_path().to_string_lossy(),
+                    "trace_path": st.tracer.trace_path(),
+                    "active_capture_target": st.active_capture_target,
                     "notebook_rev": st.notebook_rev,
                     "notebook": if include_nb { Some(&st.notebook) } else { None },
                     "mcp_connected": st.mcp_connected,
@@ -573,6 +593,30 @@ fn handle(
                 serde_json::json!({ "error": "state lock poisoned" })
             };
             json_response(200, &body)
+        }
+
+        (Method::Get, "/api/trace") => {
+            let limit = query_param(&full_url, "limit").unwrap_or(40) as usize;
+            if let Ok(st) = state.lock() {
+                json_response(
+                    200,
+                    &serde_json::json!({
+                        "trace_path": st.tracer.trace_path(),
+                        "packets": st.tracer.recent(limit),
+                    }),
+                )
+            } else {
+                err_response(500, "state lock poisoned")
+            }
+        }
+
+        (Method::Post, "/api/trace/clear") => {
+            if let Ok(mut st) = state.lock() {
+                st.tracer.clear();
+                json_response(200, &serde_json::json!({ "ok": true }))
+            } else {
+                err_response(500, "state lock poisoned")
+            }
         }
 
         (Method::Post, "/api/events/clear") => {

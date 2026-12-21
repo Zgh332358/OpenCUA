@@ -929,6 +929,10 @@
           <svg class="ico-sm" viewBox="0 0 24 24"><path d="M20 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm-9 3h2v2h-2V8zm0 3h2v2h-2v-2zM8 8h2v2H8V8zm0 3h2v2H8v-2zm-1 2H5v-2h2v2zm0-3H5V8h2v2zm9 7H8v-2h8v2zm0-4h-2v-2h2v2zm0-3h-2V8h2v2zm3 3h-2v-2h2v2zm0-3h-2V8h2v2z"/></svg>
           遥控
         </button>
+        <button class="md-tab" data-tab="trace">
+          <svg class="ico-sm" viewBox="0 0 24 24"><path d="M9.4 16.6 4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0 4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4z"/></svg>
+          抓包
+        </button>
         <button class="md-tab" data-tab="settings">
           <svg class="ico-sm" viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.1 7.1 0 0 0-1.63-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.56-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.5.38 1.04.7 1.63.94l.36 2.54c.04.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
           设置
@@ -1016,7 +1020,22 @@
           </div>
         </div>
 
-        <!-- Tab 5: Settings (MD3 Switches + Auto-Save) -->
+        <!-- Tab 5: MCP Wire Trace -->
+        <div class="pane" id="pane-trace">
+          <div class="pane-bar">
+            <span style="font-size:12px;color:var(--md-ink-3);" id="tracePathLabel">全量无截断 MCP JSON-RPC 抓包（自动落盘 mcp_trace.jsonl）</span>
+            <div style="display:flex;gap:4px;">
+              <button id="btnRefreshTrace" class="md-btn text" style="height:26px;">刷新</button>
+              <button id="btnCopyTrace" class="md-btn text" style="height:26px;">复制 JSON</button>
+              <button id="btnClearTrace" class="md-btn text" style="height:26px;color:var(--md-danger);">清空</button>
+            </div>
+          </div>
+          <div class="timeline" id="traceList">
+            <div style="text-align:center;color:var(--md-ink-3);padding:20px;">点击上方「刷新」加载完整 MCP 抓包记录…</div>
+          </div>
+        </div>
+
+        <!-- Tab 6: Settings (MD3 Switches + Auto-Save) -->
         <div class="pane" id="pane-settings">
           <div class="set-section">
             <div class="set-section-title">采屏与性能优化</div>
@@ -1036,13 +1055,21 @@
             </div>
             <div class="set-row">
               <div class="set-info">
+                <div class="t">单窗口高清聚焦采屏（消除 2K 模糊与右侧套娃）</div>
+                <div class="d">聚焦微信等桌面软件后自动只截取目标窗口本身，文字清晰度提升 4× 且不拍到右侧控制台</div>
+              </div>
+              <label class="md-switch"><input id="cfgAutoWindow" type="checkbox" checked /><span class="track"></span></label>
+            </div>
+            <div class="set-row">
+              <div class="set-info">
                 <div class="t">采屏宽度</div>
-                <div class="d">默认 960px 兼顾清晰度与模型推理速度</div>
+                <div class="d">2K/4K 屏推荐 1280px，保证中文字体与微信聊天标题清晰可读</div>
               </div>
               <select id="cfgMaxWidth" class="md-select">
                 <option value="720">720 px（极速）</option>
-                <option value="960" selected>960 px（推荐）</option>
-                <option value="1280">1280 px（高清）</option>
+                <option value="960">960 px（均衡）</option>
+                <option value="1280" selected>1280 px（推荐）</option>
+                <option value="1600">1600 px（超清）</option>
               </select>
             </div>
             <div class="set-row">
@@ -1134,13 +1161,14 @@ let currentMode = "drive";
 let currentSettings = {
   default_mode: "drive",
   auto_release_capture: true,
-  max_width: 960,
-  jpeg_quality: 0.72,
+  max_width: 1280,
+  jpeg_quality: 0.82,
   draw_grid: true,
   draw_som: false,
   draw_last_click: true,
   enable_onnx_vision: true,
   act_return_screenshot: true,
+  auto_window_capture: true,
   act_settle_ms: 250,
   poll_interval_ms: 700,
 };
@@ -1183,7 +1211,60 @@ document.querySelectorAll(".md-tab").forEach((btn) => {
     document.querySelectorAll(".pane").forEach((p) => p.classList.remove("active"));
     btn.classList.add("active");
     $("pane-" + btn.dataset.tab).classList.add("active");
+    if (btn.dataset.tab === "trace") loadTrace();
   });
+});
+
+let lastTracePackets = [];
+async function loadTrace() {
+  try {
+    const res = await fetch("/api/trace?limit=50");
+    const data = await res.json();
+    lastTracePackets = data.packets || [];
+    if (data.trace_path) $("tracePathLabel").textContent = `落盘：${data.trace_path}`;
+    if (!lastTracePackets.length) {
+      $("traceList").innerHTML = '<div style="text-align:center;color:var(--md-ink-3);padding:20px;">暂无 MCP 抓包记录</div>';
+      return;
+    }
+    $("traceList").innerHTML = lastTracePackets.slice().reverse().map((p) => {
+      const reqStr = JSON.stringify(p.request_args, null, 2);
+      const resStr = JSON.stringify(p.response_summary, null, 2);
+      const imgTag = p.image_bytes ? `<span class="lat-badge">图 ${Math.round(p.image_bytes / 1024)}KB</span>` : "";
+      return `
+        <div class="ev-card" onclick="this.classList.toggle('open')">
+          <div class="ev-status ${p.is_error ? "err" : "ok"}">${p.is_error ? "!" : "✓"}</div>
+          <div class="ev-body">
+            <div class="ev-head">
+              <span class="src-chip mcp">#${p.id}</span>
+              <span class="ev-tool">${esc(p.tool)}</span>
+              ${imgTag}
+            </div>
+            <div class="ev-sum num" style="font-family:var(--font-mono);font-size:11px;">${esc(JSON.stringify(p.request_args).slice(0, 120))}</div>
+            <div class="ev-detail"><b>▶ REQUEST ARGS</b>\n${esc(reqStr)}\n\n<b>◀ RESPONSE</b>\n${esc(resStr)}</div>
+          </div>
+          <div class="ev-right num">
+            <span>${fmtTime(p.ts_ms)}</span>
+            <span class="lat-badge">${p.elapsed_ms} ms</span>
+          </div>
+        </div>`;
+    }).join("");
+  } catch (e) {
+    toast("加载抓包失败: " + e.message);
+  }
+}
+$("btnRefreshTrace").addEventListener("click", () => { loadTrace(); toast("已刷新抓包"); });
+$("btnClearTrace").addEventListener("click", async () => {
+  await fetch("/api/trace/clear", { method: "POST" });
+  lastTracePackets = [];
+  loadTrace();
+  toast("已清空抓包日志");
+});
+$("btnCopyTrace").addEventListener("click", async () => {
+  if (!lastTracePackets.length) { toast("暂无抓包可复制"); return; }
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(lastTracePackets, null, 2));
+    toast(`已复制 ${lastTracePackets.length} 条完整 MCP 抓包 JSON`);
+  } catch {}
 });
 
 // Mode switch
@@ -1549,8 +1630,9 @@ function hydrateSettings(s, settingsPath, vision) {
   currentSettings = s;
   $("cfgAutoRelease").checked = Boolean(s.auto_release_capture);
   $("cfgActReturnShot").checked = s.act_return_screenshot !== false;
-  $("cfgMaxWidth").value = String(s.max_width || 960);
-  const qPct = Math.round((s.jpeg_quality || 0.72) * 100);
+  $("cfgAutoWindow").checked = s.auto_window_capture !== false;
+  $("cfgMaxWidth").value = String(s.max_width || 1280);
+  const qPct = Math.round((s.jpeg_quality || 0.82) * 100);
   $("cfgQuality").value = String(qPct);
   $("cfgQualityVal").textContent = `${qPct}%`;
   $("cfgDrawGrid").checked = Boolean(s.draw_grid);
@@ -1575,6 +1657,7 @@ function collectSettings() {
     draw_last_click: $("cfgDrawLastClick").checked,
     enable_onnx_vision: $("cfgOnnx").checked,
     act_return_screenshot: $("cfgActReturnShot").checked,
+    auto_window_capture: $("cfgAutoWindow").checked,
     act_settle_ms: Number(currentSettings.act_settle_ms || 250),
     poll_interval_ms: Number($("cfgPollMs").value),
   };
@@ -1598,7 +1681,7 @@ async function saveSettings(payload) {
   }
 }
 
-["cfgAutoRelease", "cfgActReturnShot", "cfgMaxWidth", "cfgDrawGrid", "cfgDrawLastClick", "cfgOnnx", "cfgDrawSom", "cfgDefaultMode", "cfgPollMs"].forEach((id) => {
+["cfgAutoRelease", "cfgActReturnShot", "cfgAutoWindow", "cfgMaxWidth", "cfgDrawGrid", "cfgDrawLastClick", "cfgOnnx", "cfgDrawSom", "cfgDefaultMode", "cfgPollMs"].forEach((id) => {
   $(id).addEventListener("change", () => saveSettings(collectSettings()));
 });
 $("cfgQuality").addEventListener("input", () => {
@@ -1610,13 +1693,14 @@ $("btnResetSettings").addEventListener("click", () => {
   const defaults = {
     default_mode: "drive",
     auto_release_capture: true,
-    max_width: 960,
-    jpeg_quality: 0.72,
+    max_width: 1280,
+    jpeg_quality: 0.82,
     draw_grid: true,
     draw_som: false,
     draw_last_click: true,
     enable_onnx_vision: true,
     act_return_screenshot: true,
+    auto_window_capture: true,
     act_settle_ms: 250,
     poll_interval_ms: 700,
   };

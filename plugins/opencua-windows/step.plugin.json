@@ -2,7 +2,7 @@
   "id": "opencua-windows",
   "name": "OpenCUA Windows",
   "description": "Windows 桌面 Computer-Use Agent 插件：通过本地 MCP 提供低延迟采屏、100px 坐标网格、端侧 OmniParser v2 + PP-OCRv5 视觉识别与键鼠操控，并自带可嵌入 Step Code 右侧「浏览器 (Ctrl+T)」面板的实时 CUA 控制台。",
-  "version": "0.3.1-beta",
+  "version": "0.3.2-beta",
   "skills": [
     "skills"
   ],

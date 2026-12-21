@@ -177,13 +177,17 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "cua_observe",
-            "description": "Capture the Windows desktop (or a specific window by hwnd), draw a 100px coordinate grid (960px wide JPEG), and fuse UIA accessibility + local ONNX OmniParser v2 + PP-OCRv5 Mobile detections. Returns the screenshot image AND structured element/OCR coordinates in frame space. Also updates the live OpenCUA Web Console.",
+            "description": "Capture a specific target window (STRONGLY RECOMMENDED for desktop apps like `target: '微信'` — 4x sharper text and zero background/console distraction) or the full desktop (omit `target` or pass `target: 'fullscreen'`). Overlays a 100px coordinate grid and fuses UIA + OmniParser v2 + PP-OCRv5 Mobile. All returned coordinates [x, y] match the returned image frame space directly.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "hwnd": {
+                    "target": {
+                        "type": "string",
+                        "description": "Target window name/process/pid (e.g. '微信', 'Weixin.exe', 'pid:21624') for crisp window-only capture, or 'fullscreen' for the entire monitor."
+                    },
+                    "pid": {
                         "type": "integer",
-                        "description": "Optional target window handle (from cua_list_windows). Omit for full primary screen."
+                        "description": "Optional target process PID (shorthand for target='pid:<pid>')."
                     },
                     "draw_grid": {
                         "type": "boolean",
@@ -195,7 +199,7 @@ fn tool_definitions() -> Value {
                     },
                     "max_width": {
                         "type": "integer",
-                        "description": "Downscale width in pixels (default 960)."
+                        "description": "Downscale width in pixels (defaults to Console setting, 1280px)."
                     }
                 },
                 "additionalProperties": false
@@ -218,7 +222,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "cua_act",
-            "description": "Execute one or more Windows GUI actions in sequence (click, double_click, right_click, move, scroll, type, paste, press, open_url, open_app, wait, element_press, element_type). Coordinates [x, y] accept frame pixels OR fractional [0..1] ratios; macOS-style `cmd+...` chords auto-map to `ctrl+...`. By default (`return_screenshot: true`), waits for the UI to settle and atomically returns the updated screenshot (with 100px grid + a red-white crosshair marking where the click landed) and fresh elements/OCR — eliminating the need for a separate follow-up `cua_observe` call.",
+            "description": "Execute 1 to 5 Windows GUI actions in sequence (click, double_click, right_click, move, scroll, type, paste, press, open_url, open_app, focus_window, wait, element_press, element_type). Coordinates [x, y] match the LATEST screenshot frame space (window-scoped if the last frame was window-scoped, or full-screen). By default (`return_screenshot: true`), waits for UI settle and returns the fresh screenshot (auto-scoped to the focused desktop app window for 4x sharper text, with 100px grid + red-white click crosshair). Max 5 actions per call so every visual transition is verified.",
             "inputSchema": {
                 "type": "object",
                 "required": ["actions"],
@@ -227,6 +231,10 @@ fn tool_definitions() -> Value {
                         "type": "string",
                         "enum": ["dry_run", "background", "drive"],
                         "description": "Optional per-call mode override; defaults to the current Console mode."
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Optional window target for the post-action screenshot (e.g. '微信' for crisp single-window capture, or 'fullscreen' for full monitor). Defaults to auto-tracking the focused app."
                     },
                     "return_screenshot": {
                         "type": "boolean",
@@ -353,6 +361,30 @@ fn handle_tool_call(
     if let Ok(mut st) = state.lock() {
         st.total_mcp_calls = st.total_mcp_calls.saturating_add(1);
     }
+    let result = dispatch_tool_call(name, args, tx, state, t0);
+    let elapsed_ms = t0.elapsed().as_millis() as u64;
+    if let Ok(mut st) = state.lock() {
+        st.tracer.record(now_ms(), name, args, &result, elapsed_ms);
+    }
+    result
+}
+
+fn normalize_target_arg(raw: Option<&str>) -> Option<Option<String>> {
+    let s = raw?.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("fullscreen") || s.eq_ignore_ascii_case("screen") {
+        Some(None)
+    } else {
+        Some(Some(s.to_string()))
+    }
+}
+
+fn dispatch_tool_call(
+    name: &str,
+    args: &Value,
+    tx: &Sender<EngineCmd>,
+    state: &Arc<Mutex<ConsoleState>>,
+    t0: Instant,
+) -> Value {
     match name {
         "cua_console_info" => {
             let (rtx, rrx) = std::sync::mpsc::channel();
@@ -457,19 +489,20 @@ fn handle_tool_call(
                 .lock()
                 .map(|s| s.settings.clone())
                 .unwrap_or_default();
-            let target = args
-                .get("target")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-                .or_else(|| {
-                    args.get("pid")
-                        .and_then(|v| v.as_u64())
-                        .map(|p| format!("pid:{p}"))
-                });
+            let target = match normalize_target_arg(args.get("target").and_then(|v| v.as_str())) {
+                Some(explicit) => explicit,
+                None => args
+                    .get("pid")
+                    .and_then(|v| v.as_u64())
+                    .map(|p| format!("pid:{p}")),
+            };
+            if let Ok(mut st) = state.lock() {
+                st.active_capture_target = target.clone();
+            }
             let draw_grid = args.get("draw_grid").and_then(|v| v.as_bool());
             let include_ocr = args.get("include_ocr").and_then(|v| v.as_bool()).unwrap_or(true);
             let max_width = args.get("max_width").and_then(|v| v.as_u64()).map(|v| v as u32);
-            let opts = cfg.to_observe_options(target, include_ocr, draw_grid, max_width);
+            let opts = cfg.to_observe_options(target.clone(), include_ocr, draw_grid, max_width);
 
             let (rtx, rrx) = std::sync::mpsc::channel();
             let _ = tx.send(EngineCmd::Observe(opts, rtx));
@@ -582,10 +615,10 @@ fn handle_tool_call(
         }
 
         "cua_act" => {
-            let (default_mode, cfg) = state
+            let (default_mode, cfg, prev_cap_target) = state
                 .lock()
-                .map(|s| (s.mode, s.settings.clone()))
-                .unwrap_or_else(|_| (Mode::Drive, crate::CuaSettings::default()));
+                .map(|s| (s.mode, s.settings.clone(), s.active_capture_target.clone()))
+                .unwrap_or_else(|_| (Mode::Drive, crate::CuaSettings::default(), None));
             let mode = args
                 .get("mode")
                 .and_then(|v| v.as_str())
@@ -604,6 +637,12 @@ fn handle_tool_call(
             let Some(arr) = args.get("actions").and_then(|v| v.as_array()) else {
                 return tool_err("Missing `actions` array");
             };
+            if arr.len() > 5 {
+                return tool_err(format!(
+                    "Too many actions in one cua_act batch ({} > 5). Split into smaller 1–4 action batches so you verify each UI state before clicking further.",
+                    arr.len()
+                ));
+            }
 
             let mut actions = Vec::with_capacity(arr.len());
             for (idx, item) in arr.iter().enumerate() {
@@ -616,6 +655,26 @@ fn handle_tool_call(
                 return tool_err("`actions` array is empty");
             }
 
+            // Decide target window for the POST-ACTION screenshot (after `actions` execute in the PREVIOUS frame's space):
+            // 1) Explicit `target` arg wins (`"fullscreen"` clears scope).
+            // 2) Otherwise, if `auto_window_capture` is enabled, track `FocusWindow`/`OpenApp` (and clear on `OpenUrl`).
+            let post_target = if let Some(explicit) = normalize_target_arg(args.get("target").and_then(|v| v.as_str())) {
+                explicit
+            } else if cfg.auto_window_capture {
+                let mut inferred = prev_cap_target;
+                for a in &actions {
+                    match a {
+                        Action::FocusWindow { target } => inferred = Some(target.clone()),
+                        Action::OpenApp { name } => inferred = Some(name.clone()),
+                        Action::OpenUrl { .. } => inferred = None,
+                        _ => {}
+                    }
+                }
+                inferred
+            } else {
+                None
+            };
+
             let action_summary = actions
                 .iter()
                 .map(|a| format!("{a:?}"))
@@ -623,7 +682,7 @@ fn handle_tool_call(
                 .join(" ; ");
 
             let observe_opts = if return_screenshot && mode != Mode::DryRun {
-                Some(cfg.to_observe_options(None, true, None, None))
+                Some(cfg.to_observe_options(post_target.clone(), true, None, None))
             } else {
                 None
             };
@@ -650,16 +709,19 @@ fn handle_tool_call(
                             .click_marker
                             .map(|[mx, my]| format!(" · 准星({mx},{my})"))
                             .unwrap_or_default();
+                        let scope_tag = if obs.target.is_some() { " · 单窗高清" } else { "" };
+                        let effective_target = if obs.target.is_some() { post_target } else { None };
                         if let Ok(mut st) = state.lock() {
+                            st.active_capture_target = effective_target;
                             st.latest_frame = Some(obs);
                             st.last_frame_updated_ms = now_ms();
                             st.push_event(
                                 "mcp",
                                 "cua_act+obs",
-                                &format!("[{mode:?}] {}{marker_tag}", truncate_chars(&action_summary, 64)),
+                                &format!("[{mode:?}] {}{scope_tag}{marker_tag}", truncate_chars(&action_summary, 60)),
                                 all_ok,
                                 elapsed,
-                                &truncate_chars(&batch_json, 180),
+                                &truncate_chars(&batch_json, 220),
                             );
                         }
                         return json!({
@@ -910,9 +972,26 @@ fn parse_mcp_action(item: &Value) -> Result<Action, String> {
 
 fn format_observe_text(obs: &crate::ObserveHttpResponse) -> String {
     let mut out = String::new();
+    let scope_banner = if let Some(tb) = &obs.target {
+        format!(
+            "[WINDOW-SCOPED FRAME pid={}] All coordinates [x, y] in your NEXT cua_act call are relative to THIS {}x{} window image (screen region {:?}).",
+            tb.pid, obs.width, obs.height, obs.region
+        )
+    } else {
+        format!(
+            "[FULL-SCREEN FRAME] Coordinates [x, y] are relative to this {}x{} full-screen image (screen region {:?}).",
+            obs.width, obs.height, obs.region
+        )
+    };
+    out.push_str(&scope_banner);
+    out.push('\n');
+    #[cfg(windows)]
+    if let Some((_, fg_pid, fg_proc)) = win_cua_core::probe::foreground_window_identity() {
+        out.push_str(&format!("[Foreground Window]: {fg_proc} (pid={fg_pid})\n"));
+    }
     out.push_str(&format!(
-        "Frame {}x{}px (screen region {:?}, frame_id={}, elapsed={}ms, foreground_elevated={})\n",
-        obs.width, obs.height, obs.region, obs.frame_id, obs.elapsed_ms, obs.foreground_elevated
+        "frame_id={}, elapsed={}ms, foreground_elevated={}\n",
+        obs.frame_id, obs.elapsed_ms, obs.foreground_elevated
     ));
     if let Some([mx, my]) = obs.click_marker {
         out.push_str(&format!(

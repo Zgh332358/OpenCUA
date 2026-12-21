@@ -15,8 +15,12 @@ Use the `opencua` MCP server tools whenever the user asks to inspect or operate 
 
 ## 2. Fast & Accurate Observe → Act Loop
 
-1. **Direct OS launch first**: If the task starts with opening a website or app, call `cua_act` with `open_url` or `open_app` — by default `cua_act` waits for the window to settle and **automatically returns the fresh 960p screenshot + elements/OCR** (`return_screenshot: true`), so you do NOT need a separate `cua_observe` call after every action!
-2. **Use `cua_observe` only when needed**: Call `cua_observe` for the initial screen snapshot (when not starting with `open_url`/`open_app`) or when inspecting a specific target window (`target: "pid:..."`).
+1. **Direct OS launch + crisp single-window capture**:
+   - When operating a desktop app (e.g. `微信` / `Weixin.exe`), start with `cua_act(mode="drive", actions=[{"type":"open_app","name":"微信"}])` (or `focus_window`). OpenCUA **automatically captures ONLY that target window** at crisp resolution (4× sharper Chinese text, zero Step Code mirror distraction) and tells you `[WINDOW-SCOPED FRAME]` with exact frame dimensions!
+   - All `[x, y]` coordinates in your next `cua_act` call match that window-scoped image directly. Pass `target: "fullscreen"` only when you actually need the entire monitor.
+2. **Small verified batches (1–4 actions max)**:
+   - NEVER cram > 5 actions into one `cua_act` call (hard-rejected). Keep each batch to 1–4 deterministic actions so you verify the new screenshot before proceeding.
+   - Before typing or sending a message in WeChat, **read the top chat header** in the window-scoped screenshot to confirm you opened the exact target person (NEVER send into a group chat by mistake!).
 3. **Click, type, scroll & closed-loop crosshair correction**:
    - Coordinates `[x, y]` accept either frame pixels or fractional `[0..1]` ratios; macOS-style `cmd+...` chords auto-translate to `ctrl+...`.
    - After any click, the returned screenshot draws a **red-white crosshair** showing exactly where the click landed — check it immediately and adjust if slightly off-target.
