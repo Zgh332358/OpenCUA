@@ -242,9 +242,71 @@ fn unquote_rest(rest: &str) -> String {
     t.replace("\\n", "\n")
 }
 
-/// Strip Markdown list/bullet prefixes (`1. `, `- `, `* `, `` ` ``) and normalize curly quotes.
+/// Detect whether raw model output contains unparsed XML/DSML tool-call markup
+/// (so plain-Markdown fallbacks NEVER mistake a broken tool call for a finished `done` report).
+pub fn contains_unparsed_tool_markup(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("<tool_call")
+        || lower.contains("<action>")
+        || lower.contains("<function_call")
+        || lower.contains("<invoke")
+        || lower.contains("dsml｜")
+        || lower.contains("dsml|")
+        || lower.contains("｜dsml")
+        || lower.contains("|dsml")
+        || lower.contains("<｜tool")
+        || lower.contains("<|tool")
+}
+
+/// Strip DeepSeek/Step DSML wrappers (`<｜DSML｜...>` / `<｜｜DSML｜｜ ...>` / `<|DSML|...>`)
+/// and unwrap inline `invoke name="inspect 180 190 760 300..."` commands directly back into DSL lines.
+fn unwrap_dsml_line(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if !lower.contains("dsml") {
+        return raw.to_string();
+    }
+    // Pure container tags like `<｜｜DSML｜｜ calls>`, `</｜｜DSML｜｜ invoke>`, `</｜｜DSML｜｜ calls>`
+    if let Some(inv_pos) = lower.find("invoke") {
+        let after_invoke = &raw[inv_pos + "invoke".len()..];
+        let after_lower = after_invoke.to_ascii_lowercase();
+        if let Some(name_pos) = after_lower.find("name=") {
+            let mut rest = after_invoke[name_pos + "name=".len()..].trim_start();
+            let quote = rest.chars().next().filter(|&c| c == '"' || c == '\'');
+            if let Some(q) = quote {
+                rest = &rest[q.len_utf8()..];
+            }
+            // Extract command payload up to closing quote, `>`, or next `<` (handles malformed missing quote!)
+            let end = rest
+                .find(|c: char| Some(c) == quote || c == '<' || c == '>')
+                .unwrap_or(rest.len());
+            let cmd_head = rest[..end].trim();
+            // Check if there are trailing args between `>` and closing `</...DSML...>`
+            let trailing = if let Some(gt) = rest[end..].find('>') {
+                let tail = &rest[end + gt + 1..];
+                let t_end = tail.find('<').unwrap_or(tail.len());
+                tail[..t_end].trim()
+            } else {
+                ""
+            };
+            if !cmd_head.is_empty() && !trailing.is_empty() {
+                return format!("{cmd_head} {trailing}");
+            }
+            return cmd_head.to_string();
+        }
+        // Closing `</...DSML... invoke>`
+        return String::new();
+    }
+    // Any other pure DSML tag line (`calls`, `/calls`, `parameter`, `/parameter`)
+    if raw.trim().starts_with('<') && raw.trim().ends_with('>') {
+        return String::new();
+    }
+    raw.to_string()
+}
+
+/// Strip Markdown list/bullet prefixes (`1. `, `- `, `* `, `` ` ``), DSML wrappers, and normalize curly quotes.
 fn sanitize_dsl_line(raw: &str) -> String {
-    let mut s = raw
+    let unwrapped = unwrap_dsml_line(raw);
+    let mut s = unwrapped
         .trim()
         .replace(['\u{201C}', '\u{201D}', '\u{201E}'], "\"")
         .replace(['\u{2018}', '\u{2019}'], "'");
@@ -702,5 +764,21 @@ mod tests {
         assert!(matches!(p1, ParsedLine::Action(Action::Click { x, y, .. }) if (x - 0.52).abs() < 1e-6 && (y - 0.38).abs() < 1e-6));
         let p2 = parse_command_line("- paste “阶跃星辰”").unwrap().unwrap();
         assert!(matches!(p2, ParsedLine::Action(Action::Paste { ref text }) if text == "阶跃星辰"));
+    }
+
+    #[test]
+    fn recovers_dsml_wrapped_inspect_command_and_blocks_false_done() {
+        let dsml = "<｜｜DSML｜｜ calls>\n\n<｜｜DSML｜｜ invoke name=\"inspect 180 190 760 300</｜｜DSML｜｜ parameter>\n\n</｜｜DSML｜｜ invoke>\n\n</｜｜DSML｜｜ calls>";
+        assert!(contains_unparsed_tool_markup(dsml));
+        let mut parser = LineStreamParser::new();
+        let mut got = parser.feed(dsml);
+        let (tail, done_md) = parser.finish();
+        got.extend(tail);
+        assert!(done_md.is_none());
+        assert_eq!(got.len(), 1);
+        assert!(matches!(
+            got[0],
+            ParsedLine::Action(Action::InspectRegion { x: 180, y: 190, w: 760, h: 300 })
+        ));
     }
 }

@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use win_cua_core::attention::CompressedScreen;
-use win_cua_core::command_dsl::{LineStreamParser, ParsedLine, parse_xml_tool_calls, sanitize_invisible};
+use win_cua_core::command_dsl::{
+    LineStreamParser, ParsedLine, contains_unparsed_tool_markup, parse_xml_tool_calls, sanitize_invisible,
+};
 use win_cua_core::{Action, Mode, UiElement, cli_sandbox};
 
 use crate::config::{ModelConfig, SafetyConfig};
@@ -366,14 +368,9 @@ fn parse_agent_decision_tolerant(raw: &str) -> Result<AgentDecision, String> {
     }
 
     // 4) Plain Markdown final answer rescue: if the model wrote a direct readable report
-    //    instead of wrapping it in JSON (and didn't emit an action list or XML tool call), treat it as `done: true`!
+    //    instead of wrapping it in JSON (and didn't emit an action list or XML/DSML tool call), treat it as `done: true`!
     let plain = raw.trim();
-    let lower_plain = plain.to_ascii_lowercase();
-    let looks_like_tool_xml = lower_plain.contains("<tool_call")
-        || lower_plain.contains("<action>")
-        || lower_plain.contains("<function_call")
-        || lower_plain.contains("<invoke");
-    if plain.chars().count() >= 20 && !plain.contains("\"type\"") && !looks_like_tool_xml {
+    if plain.chars().count() >= 20 && !plain.contains("\"type\"") && !contains_unparsed_tool_markup(plain) {
         return Ok(AgentDecision {
             thought: "模型直接输出了最终总结正文".into(),
             done: true,
