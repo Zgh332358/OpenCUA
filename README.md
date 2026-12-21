@@ -101,7 +101,8 @@ OpenCUA/
 ├── scripts/
 │   └── monitor_bench.py           # 6-Clock 感知压测、工具调用实验与历史日志排查脚本
 └── docs/
-    └── ARCHITECTURE_PITFALLS.md   # 架构演进与工程踩坑全记录（强烈推荐阅读）
+    ├── ARCHITECTURE_PITFALLS.md          # 架构演进与工程踩坑全记录（强烈推荐阅读）
+    └── MINISKYDIVE_ENGINEERING_NOTES.md  # 竞品调研：MiniSkydive 10 大工程思路与 OpenCUA 融合评估
 ```
 
 ---

@@ -228,3 +228,9 @@
   - 后端在每次任务产出交付正文时，自动将报告归档为独立离线样式 **HTML** 与 **Markdown** 文件（`%APPDATA%\WinCUA\reports\report_<run_id>.html`）；
   - 主界面左侧新增 **`实时画面` / `交付文档`** 双标签页，任务汇总完成自动切到宽屏排版阅读器；
   - 报告内所有参考来源链接与底部 **`file:///...` 文档链接** 均通过原生 `ShellExecuteW`（`open_external` / `reveal_path`）一键在系统浏览器打开或定位目录。
+
+---
+
+## 延伸阅读
+
+- [竞品与参考架构调研：`MiG-NJU/MiniSkydive` 工程思路拆解与 OpenCUA 融合评估](./MINISKYDIVE_ENGINEERING_NOTES.md)
