@@ -5,11 +5,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    IsIconic, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
-};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, w};
 
 use crate::probe;
@@ -60,8 +57,12 @@ fn shortcut_index() -> &'static HashMap<String, PathBuf> {
 /// Common Chinese & English desktop app aliases -> candidate process / shortcut / executable names.
 fn app_aliases(name: &str) -> Vec<String> {
     let lower = name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower).to_string();
     let mut out = vec![lower.clone()];
-    let extras: &[&str] = match lower.as_str() {
+    if stem != lower {
+        out.push(stem.clone());
+    }
+    let extras: &[&str] = match stem.as_str() {
         "微信" | "wechat" | "weixin" => &["weixin", "wechat", "微信"],
         "企业微信" | "wecom" | "wxwork" => &["wxwork", "企业微信"],
         "chrome" | "google chrome" | "谷歌浏览器" | "谷歌" | "chome" => &["chrome", "google chrome"],
@@ -117,37 +118,57 @@ fn shell_execute(file: &str, params: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// Restore and bring a visible window matching `target` (process/title/pid) to the foreground (<3ms).
+/// Restore and force-bring the largest window matching `target` (including minimized windows)
+/// to the foreground, and VERIFY it genuinely holds foreground focus (no silent false-OK!).
 pub fn focus_window(target: &str) -> Result<String, String> {
     let aliases = app_aliases(target);
+    let mut matched_desc: Option<String> = None;
     for cand in &aliases {
-        if let Ok((_, win)) = probe::find_target(cand) {
-            let h: HWND = probe::hwnd(win.hwnd);
-            unsafe {
-                if IsIconic(h).as_bool() {
-                    let _ = ShowWindow(h, SW_RESTORE);
-                }
-                let _ = SetForegroundWindow(h);
+        if let Ok((_, win)) = probe::find_target_including_minimized(cand) {
+            if probe::ensure_window_in_front(win.hwnd, win.pid, 420) {
+                return Ok(format!(
+                    "focused {} ({}, rect={:?}) [verified foreground]",
+                    win.process_name, win.title, win.rect
+                ));
             }
-            return Ok(format!("focused {} ({})", win.process_name, win.title));
+            matched_desc = Some(format!("{} ({})", win.process_name, win.title));
         }
     }
-    Err(format!("no visible window matching '{target}'"))
+    if let Some(desc) = matched_desc {
+        let fg_now = probe::foreground_window_identity()
+            .map(|(_, pid, p)| format!("{p} (pid={pid})"))
+            .unwrap_or_else(|| "unknown".into());
+        return Err(format!(
+            "TARGET_NOT_IN_FRONT: found {desc} but foreground remained {fg_now}"
+        ));
+    }
+    Err(format!("no visible or minimized window matching '{target}'"))
 }
 
-/// Focus an already-running app or launch it directly via Start Menu `.lnk`, common install paths, or `ShellExecuteW`.
+/// Focus an already-running app or launch/wake it (including tray-hidden apps like WeChat 4.0)
+/// via Start Menu `.lnk`, common install paths, or `ShellExecuteW`, then verify foreground focus.
 pub fn open_app(name: &str) -> Result<(&'static str, String), String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err("app name cannot be empty".into());
     }
 
-    // 1) Already running as a visible window? Bring to front immediately (<3ms).
+    // 1) Already running as a visible/minimized window AND genuinely brought to foreground?
     if let Ok(msg) = focus_window(trimmed) {
         return Ok(("os-focus", msg));
     }
 
     let aliases = app_aliases(trimmed);
+
+    // Helper: after launching/waking via shortcut or exe (e.g. tray-hidden WeChat), wait briefly
+    // and force-focus the woken window so it sits above Step Code / browser!
+    let verify_after_launch = |via: &'static str, launched: String| -> Result<(&'static str, String), String> {
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        if let Ok(fmsg) = focus_window(trimmed) {
+            return Ok((via, format!("{launched} -> {fmsg}")));
+        }
+        Ok((via, launched))
+    };
 
     // 2) Direct URI scheme (e.g. `ms-settings:`)
     for cand in &aliases {
@@ -161,9 +182,9 @@ pub fn open_app(name: &str) -> Result<(&'static str, String), String> {
     let index = shortcut_index();
     for cand in &aliases {
         if let Some(path) = index.get(cand.as_str()) {
-            let p = path.to_string_lossy();
+            let p = path.to_string_lossy().into_owned();
             shell_execute(&p, None)?;
-            return Ok(("os-shortcut", format!("launched shortcut {}", p)));
+            return verify_after_launch("os-shortcut", format!("launched shortcut {p}"));
         }
     }
     for cand in &aliases {
@@ -171,9 +192,9 @@ pub fn open_app(name: &str) -> Result<(&'static str, String), String> {
             continue;
         }
         if let Some((_, path)) = index.iter().find(|(k, _)| k.contains(cand.as_str())) {
-            let p = path.to_string_lossy();
+            let p = path.to_string_lossy().into_owned();
             shell_execute(&p, None)?;
-            return Ok(("os-shortcut", format!("launched shortcut {}", p)));
+            return verify_after_launch("os-shortcut", format!("launched shortcut {p}"));
         }
     }
 
@@ -209,7 +230,7 @@ pub fn open_app(name: &str) -> Result<(&'static str, String), String> {
             for &p in *paths {
                 if Path::new(p).exists() {
                     shell_execute(p, None)?;
-                    return Ok(("os-known-path", format!("launched {p}")));
+                    return verify_after_launch("os-known-path", format!("launched {p}"));
                 }
             }
         }
@@ -218,7 +239,7 @@ pub fn open_app(name: &str) -> Result<(&'static str, String), String> {
     // 5) Fallback: ShellExecuteW directly on App Paths / PATH executable name (e.g. `chrome`, `notepad`, `calc`).
     for cand in &aliases {
         if shell_execute(cand, None).is_ok() {
-            return Ok(("os-shell", format!("launched {cand}")));
+            return verify_after_launch("os-shell", format!("launched {cand}"));
         }
     }
 
@@ -290,4 +311,17 @@ pub fn reveal_in_explorer(path: &str) -> Result<(), String> {
         return Err(format!("文件不存在: {trimmed}"));
     }
     shell_execute("explorer.exe", Some(&format!("/select,\"{trimmed}\"")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::app_aliases;
+
+    #[test]
+    fn expands_weixin_exe_aliases_cleanly() {
+        let a = app_aliases("Weixin.exe");
+        assert!(a.contains(&"weixin".to_string()));
+        assert!(a.contains(&"wechat".to_string()));
+        assert!(a.contains(&"微信".to_string()));
+    }
 }

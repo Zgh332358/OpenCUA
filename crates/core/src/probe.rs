@@ -8,15 +8,22 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{
-    CreateMutexW, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
+    AttachThreadInput, CreateMutexW, GetCurrentThreadId, GetProcessTimes, OpenProcess, OpenProcessToken,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
+    WaitForSingleObject,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
-    ShowWindow, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, SW_RESTORE,
+    SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
+
+use crate::monitor::EVENT_TAG;
 
 /// Acquire a named per-session Windows mutex so duplicate desktop instances cannot run concurrently.
 /// Returns `true` if this process is the sole owner, `false` if another instance already holds it.
@@ -130,32 +137,128 @@ pub fn foreground_window_identity() -> Option<(isize, u32, String)> {
     Some((h.0 as isize, pid, process_name(pid)))
 }
 
-/// Bring `(hwnd_raw, expected_pid)` back to the foreground after an Approval Gate modal and verify
-/// it actually holds focus (Freefall `TARGET_NOT_IN_FRONT` defense).
+/// Reliably bring `(hwnd_raw, expected_pid)` to the foreground even when called from a
+/// background/headless process (overcomes Windows Foreground Lock via `AttachThreadInput` +
+/// `BringWindowToTop` + `HWND_TOPMOST/NOTOPMOST` Z-order pulse + optional tagged Alt release),
+/// and verifies the target genuinely holds foreground focus before returning `true`.
 pub fn ensure_window_in_front(hwnd_raw: isize, expected_pid: u32, max_wait_ms: u64) -> bool {
     if hwnd_raw == 0 || expected_pid == 0 {
         return true;
     }
     let target = hwnd(hwnd_raw);
-    unsafe {
-        if IsIconic(target).as_bool() {
-            let _ = ShowWindow(target, SW_RESTORE);
-        }
-        let _ = SetForegroundWindow(target);
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(max_wait_ms);
-    while std::time::Instant::now() <= deadline {
-        if let Some((_, fg_pid, fg_proc)) = foreground_window_identity() {
+
+    let check_is_front = || -> bool {
+        if let Some((fg_hwnd, fg_pid, fg_proc)) = foreground_window_identity() {
             if is_protected_system_process(&fg_proc) {
                 return false;
             }
-            if fg_pid == expected_pid {
+            if fg_hwnd == hwnd_raw || fg_pid == expected_pid {
                 return true;
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        false
+    };
+
+    let attempt_raise = |use_alt_unlock: bool| unsafe {
+        if IsIconic(target).as_bool() {
+            let _ = ShowWindow(target, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(target, SW_SHOW);
+        }
+
+        let cur_tid = GetCurrentThreadId();
+        let fg = GetForegroundWindow();
+        let fg_tid = if !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let target_tid = GetWindowThreadProcessId(target, None);
+
+        let attached_fg = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let attached_target =
+            target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid && AttachThreadInput(cur_tid, target_tid, true).as_bool();
+
+        if use_alt_unlock {
+            // Classic Win32 foreground-lock release using our own EVENT_TAG so hooks ignore it.
+            let inputs = [
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: VIRTUAL_KEY(VK_MENU.0),
+                            wScan: 0,
+                            dwFlags: KEYBD_EVENT_FLAGS(0),
+                            time: 0,
+                            dwExtraInfo: EVENT_TAG,
+                        },
+                    },
+                },
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: VIRTUAL_KEY(VK_MENU.0),
+                            wScan: 0,
+                            dwFlags: KEYEVENTF_KEYUP,
+                            time: 0,
+                            dwExtraInfo: EVENT_TAG,
+                        },
+                    },
+                },
+            ];
+            let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
+        }
+
+        let _ = SetWindowPos(
+            target,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = SetWindowPos(
+            target,
+            Some(HWND_NOTOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = BringWindowToTop(target);
+        let _ = SetForegroundWindow(target);
+
+        if attached_target {
+            let _ = AttachThreadInput(cur_tid, target_tid, false);
+        }
+        if attached_fg {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+    };
+
+    attempt_raise(false);
+    let half = (max_wait_ms / 2).max(120);
+    let deadline1 = std::time::Instant::now() + std::time::Duration::from_millis(half);
+    while std::time::Instant::now() <= deadline1 {
+        if check_is_front() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(35));
     }
-    false
+
+    // Retry once with Alt-key foreground-lock release if Windows still held focus on Step Code / browser.
+    attempt_raise(true);
+    let deadline2 = std::time::Instant::now() + std::time::Duration::from_millis(max_wait_ms.max(200));
+    while std::time::Instant::now() <= deadline2 {
+        if check_is_front() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(35));
+    }
+    check_is_front()
 }
 
 pub fn is_elevated(pid: u32) -> bool {
@@ -212,8 +315,7 @@ unsafe extern "system" fn collect_hwnd(h: HWND, lparam: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-/// Visible, non-cloaked, non-minimized top-level windows in Z-order (topmost first).
-pub fn visible_windows() -> Vec<WindowInfo> {
+fn enum_top_windows(include_minimized: bool) -> Vec<WindowInfo> {
     let mut hwnds: Vec<HWND> = Vec::new();
     if unsafe { EnumWindows(Some(collect_hwnd), LPARAM(&mut hwnds as *mut Vec<HWND> as isize)) }.is_err() {
         return Vec::new();
@@ -221,7 +323,8 @@ pub fn visible_windows() -> Vec<WindowInfo> {
     let mut out = Vec::new();
     for h in hwnds {
         unsafe {
-            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            let iconic = IsIconic(h).as_bool();
+            if !IsWindowVisible(h).as_bool() || (iconic && !include_minimized) {
                 continue;
             }
             let mut cloaked = 0u32;
@@ -247,9 +350,9 @@ pub fn visible_windows() -> Vec<WindowInfo> {
             {
                 let _ = GetWindowRect(h, &mut r);
             }
-            let w = r.right - r.left;
-            let hh = r.bottom - r.top;
-            if w <= 1 || hh <= 1 {
+            let w = (r.right - r.left).max(0);
+            let hh = (r.bottom - r.top).max(0);
+            if !iconic && (w <= 1 || hh <= 1) {
                 continue;
             }
             let pid = pid_of(h);
@@ -271,9 +374,19 @@ pub fn visible_windows() -> Vec<WindowInfo> {
     out
 }
 
-/// Resolve a target string (`"pid:1234"` or process/title substring like `"notepad"`).
-pub fn find_target(spec: &str) -> Result<(TargetBinding, WindowInfo), String> {
-    let wins = visible_windows();
+/// Visible, non-cloaked, non-minimized top-level windows in Z-order (topmost first).
+pub fn visible_windows() -> Vec<WindowInfo> {
+    enum_top_windows(false)
+}
+
+fn score_window_candidate(w: &WindowInfo) -> (i32, i64) {
+    // Prefer non-empty title and largest pixel area (avoids tiny WeChat 4.0 helper/tray popups!).
+    let has_title = if w.title.trim().is_empty() { 0 } else { 1 };
+    let area = (w.rect[2].max(0) as i64) * (w.rect[3].max(0) as i64);
+    (has_title, area)
+}
+
+fn match_target_in(wins: Vec<WindowInfo>, spec: &str) -> Result<(TargetBinding, WindowInfo), String> {
     if let Some(pid_str) = spec.strip_prefix("pid:") {
         let pid: u32 = pid_str
             .trim()
@@ -281,7 +394,8 @@ pub fn find_target(spec: &str) -> Result<(TargetBinding, WindowInfo), String> {
             .map_err(|_| format!("invalid pid spec: {spec}"))?;
         let win = wins
             .into_iter()
-            .find(|w| w.pid == pid)
+            .filter(|w| w.pid == pid)
+            .max_by_key(score_window_candidate)
             .ok_or_else(|| format!("no visible window found for pid {pid}"))?;
         return Ok((
             TargetBinding {
@@ -299,17 +413,22 @@ pub fn find_target(spec: &str) -> Result<(TargetBinding, WindowInfo), String> {
         format!("{needle}.exe")
     };
 
-    // Prefer exact process name match, then substring match on process name or title.
-    let found = wins
+    // Prefer exact process name match with largest area, then substring match with largest area.
+    let exact = wins
         .iter()
-        .find(|w| w.process_name.to_ascii_lowercase() == needle_exe)
+        .filter(|w| w.process_name.to_ascii_lowercase() == needle_exe)
+        .max_by_key(|w| score_window_candidate(w))
+        .cloned();
+    let found = exact
         .or_else(|| {
-            wins.iter().find(|w| {
-                w.process_name.to_ascii_lowercase().contains(&needle)
-                    || w.title.to_ascii_lowercase().contains(&needle)
-            })
+            wins.iter()
+                .filter(|w| {
+                    w.process_name.to_ascii_lowercase().contains(&needle)
+                        || w.title.to_ascii_lowercase().contains(&needle)
+                })
+                .max_by_key(|w| score_window_candidate(w))
+                .cloned()
         })
-        .cloned()
         .ok_or_else(|| format!("no visible window matching '{spec}'"))?;
 
     Ok((
@@ -319,4 +438,15 @@ pub fn find_target(spec: &str) -> Result<(TargetBinding, WindowInfo), String> {
         },
         found,
     ))
+}
+
+/// Resolve a visible non-minimized target window (`"pid:1234"` or process/title substring).
+pub fn find_target(spec: &str) -> Result<(TargetBinding, WindowInfo), String> {
+    match_target_in(visible_windows(), spec)
+}
+
+/// Resolve a target window including minimized taskbar windows (used by `tools::focus_window` so
+/// minimized apps like WeChat/Chrome can be restored cleanly).
+pub fn find_target_including_minimized(spec: &str) -> Result<(TargetBinding, WindowInfo), String> {
+    find_target(spec).or_else(|_| match_target_in(enum_top_windows(true), spec))
 }

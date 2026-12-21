@@ -23,7 +23,10 @@ Use the `opencua` MCP server tools whenever the user asks to inspect or operate 
    - Prefer `paste` over `type` for Chinese or non-ASCII text (clipboard-safe IME bypass).
    - Batch short deterministic sequences in one `cua_act` call (e.g. `click` search box → `paste` query → `press` `"enter"`).
    - Use `scroll` with negative `delta` (e.g. `-420`) to scroll down.
-4. **Zoom in for dense/small text**: When reading long posts, comments, tables, or small fonts, call `cua_inspect_region(x, y, w, h)` to get a lossless 1:1 native-resolution crop + dedicated OCR text.
+4. **Zoom in for dense/small text (Anti-Blind-Scan Rule)**: When reading long posts, comments, tables, or small fonts, call `cua_inspect_region(x, y, w, h)`. **NEVER call `cua_inspect_region` more than 2 times in a row** if the crop does not show your target (e.g. if Step Code's own window is covering the target app) — immediately call `cua_act` with `focus_window` / `open_app` to bring the target window to the front and inspect the full screenshot!
+5. **Desktop messaging apps (WeChat `微信` / Feishu / DingTalk)**:
+   - Use `focus_window` inside the same `cua_act` batch before `click`/`paste`/`press` so Step Code never steals focus mid-step (e.g. `focus_window "微信"` → `press "ctrl+f"` → `paste "<wechat_id>"` → `wait 600` → `press "enter"`).
+   - Always use `paste` (not `type`) for Chinese text in Qt/WeChat input boxes, and confirm before clicking final Send on external messages.
 5. **Anti-amnesia & completion anchor on multi-step / multi-page tasks (`cua_notebook`)**:
    - At the start of any multi-step task (e.g. browsing several posts, comparing pages, collecting structured fields), call `cua_notebook(action="reset", goal="...", plan=["step 1", "step 2", ...])`.
    - Before navigating away from any page or post, save extracted facts (titles, authors, metrics, URLs) via `cua_notebook(action="add_note", text="...")` and tick milestones via `cua_notebook(action="check", id=N)`.

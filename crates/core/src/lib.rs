@@ -629,6 +629,10 @@ impl WinCuaEngine {
             // Brief focus settle between clicking/focusing an input box and typing/pasting/pressing keys.
             if mode != Mode::DryRun {
                 if let Some(next) = actions.get(idx + 1) {
+                    let is_window_switch = matches!(
+                        action,
+                        Action::FocusWindow { .. } | Action::OpenApp { .. }
+                    );
                     let is_focus_trigger = matches!(
                         action,
                         Action::Click { .. } | Action::ElementPress { .. } | Action::ElementFocus { .. }
@@ -637,7 +641,9 @@ impl WinCuaEngine {
                         next,
                         Action::Type { .. } | Action::Paste { .. } | Action::Press { .. }
                     );
-                    if is_focus_trigger && next_is_keyboard {
+                    if is_window_switch && !matches!(next, Action::Wait { .. }) {
+                        std::thread::sleep(std::time::Duration::from_millis(240));
+                    } else if is_focus_trigger && next_is_keyboard {
                         std::thread::sleep(std::time::Duration::from_millis(160));
                     } else if matches!(action, Action::Type { .. } | Action::Paste { .. })
                         && matches!(next, Action::Press { .. })

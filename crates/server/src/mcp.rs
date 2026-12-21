@@ -248,7 +248,7 @@ fn tool_definitions() -> Value {
                                     "enum": [
                                         "click", "double_click", "right_click", "move",
                                         "scroll", "type", "paste", "press",
-                                        "open_url", "open_app", "wait",
+                                        "open_url", "open_app", "focus_window", "wait",
                                         "element_press", "element_type"
                                     ]
                                 },
@@ -260,6 +260,7 @@ fn tool_definitions() -> Value {
                                 "url": { "type": "string", "description": "URL for open_url." },
                                 "browser": { "type": "string", "description": "Optional browser hint ('chrome', 'edge')." },
                                 "name": { "type": "string", "description": "Application name for open_app." },
+                                "target": { "type": "string", "description": "Window process/title/pid for focus_window (e.g. '微信', 'Weixin.exe', 'pid:1234')." },
                                 "ms": { "type": "integer", "description": "Wait duration in milliseconds." },
                                 "id": { "type": "integer", "description": "Element ID from cua_observe for element_press / element_type." },
                                 "expected_name": { "type": "string", "description": "Optional expected element name for stale_target verification." }
@@ -873,6 +874,14 @@ fn parse_mcp_action(item: &Value) -> Result<Action, String> {
                 .get("name")
                 .and_then(|v| v.as_str())
                 .ok_or("missing `name`")?
+                .to_string(),
+        },
+        "focus_window" | "focus" => Action::FocusWindow {
+            target: item
+                .get("target")
+                .or_else(|| item.get("name"))
+                .and_then(|v| v.as_str())
+                .ok_or("missing `target`")?
                 .to_string(),
         },
         "wait" => Action::Wait {

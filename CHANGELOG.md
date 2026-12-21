@@ -4,6 +4,18 @@
 
 ---
 
+## `v0.6.1-beta` (2026-12-21) — Win32 强置顶激活 + 微信 4.0 多窗/托盘唤醒 + 防盲扫规则
+
+- **Win32 强置顶与真前台核验（`probe.rs` + `tools.rs`）**：
+  - `ensure_window_in_front()` 升级为 `AttachThreadInput` + `SW_RESTORE` + `HWND_TOPMOST/NOTOPMOST` Z-order 脉冲 + `BringWindowToTop` + 带 `EVENT_TAG` 的 Alt 解锁回退，**强制校验 `GetForegroundWindow()` 真正切换成功**，彻底根治无头后台进程调 `SetForegroundWindow` 被系统静默拦截却谎报 `OK` 的问题。
+  - 新增 `find_target_including_minimized()` 与最大面积选窗评分（避开微信 4.0 小型辅助窗/最小化漏检）；`app_aliases` 自动剥离 `.exe` 后缀并在托盘隐藏时自动走快捷方式单实例唤醒。
+- **原子 `focus_window` 与防连续盲扫规则**：
+  - MCP `cua_act` 新增 `focus_window` 动作；`act_batch` 在窗口切换后自动等待 `240ms` 焦点稳定；
+  - 桌面版提示词与插件版 `SKILL.md` 新增微信 `Ctrl+F` + `paste` 搜人规范与「连续 `inspect_region` 不超 2 次」防盲扫规则。
+- 全仓单元测试增至 **30 / 30 全部通过**，并实机验证 `Weixin.exe` 强置顶 `[verified foreground]` 通过。
+
+---
+
 ## `v0.6.0-beta` (2026-12-21) — 双端防失忆与任务完成度锚点 (`TaskNotebook`) + Recency 格式锚点
 
 ### 核心共享层（`crates/core/src/notebook.rs`）
