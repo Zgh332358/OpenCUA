@@ -113,6 +113,9 @@ pub struct ObserveOptions {
     /// Whether to overlay a lightweight 100px coordinate ruler grid onto the JPEG for accurate VLM clicking.
     #[serde(default)]
     pub draw_grid: bool,
+    /// Whether to draw a red-white crosshair showing where the previous click landed (closed-loop drift feedback).
+    #[serde(default)]
+    pub draw_last_click: bool,
     /// Whether to run on-device OmniParser v2 YOLO icon/input-box detection and fuse into `elements`.
     #[serde(default)]
     pub detect_icons: bool,
@@ -135,6 +138,7 @@ impl Default for ObserveOptions {
             force_ocr: false,
             draw_som: false,
             draw_grid: false,
+            draw_last_click: false,
             detect_icons: false,
             max_width: default_max_width(),
             jpeg_quality: default_jpeg_quality(),
@@ -170,6 +174,8 @@ pub struct ObserveResult {
     pub foreground_elevated: bool,
     pub elements: Vec<UiElement>,
     pub ocr_lines: Vec<OcrLine>,
+    /// Frame coordinates `[x, y]` of the red-white previous-click crosshair if one was drawn on this frame.
+    pub click_marker: Option<[i32; 2]>,
     pub elapsed_ms: u64,
     pub timings: ObserveTimings,
 }

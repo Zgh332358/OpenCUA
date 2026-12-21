@@ -544,6 +544,20 @@
             </div>
             <div class="setting-row">
               <div class="setting-label">
+                <div class="t">点击后绘制红白十字准星（视觉纠偏）</div>
+                <div class="d">在动作后新帧标出上一拍落点，模型一眼发现点偏并修正</div>
+              </div>
+              <input id="cfgDrawLastClick" type="checkbox" checked />
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div class="t">cua_act 执行后自动返回新截图（提速约 2×）</div>
+                <div class="d">一次工具调用完成“执行 → 等待稳定 → 返新图”，省去一半 MCP 轮次</div>
+              </div>
+              <input id="cfgActReturnShot" type="checkbox" checked />
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
                 <div class="t">启用端侧 ONNX 视觉（OmniParser v2 + PP-OCRv5）</div>
                 <div class="d">关闭时降级为 Windows 原生 WinRT OCR</div>
               </div>
@@ -612,7 +626,10 @@ let currentSettings = {
   jpeg_quality: 0.72,
   draw_grid: true,
   draw_som: false,
+  draw_last_click: true,
   enable_onnx_vision: true,
+  act_return_screenshot: true,
+  act_settle_ms: 250,
   poll_interval_ms: 700,
 };
 let settingsHydrated = false;
@@ -673,6 +690,7 @@ $("btnObserve").addEventListener("click", async () => {
       max_width: Number(currentSettings.max_width || 960),
       draw_grid: Boolean(currentSettings.draw_grid),
       draw_som: Boolean(currentSettings.draw_som),
+      draw_last_click: Boolean(currentSettings.draw_last_click),
       include_uia: true,
       include_ocr: true,
       force_ocr: true,
@@ -870,6 +888,8 @@ function hydrateSettingsForm(s, settingsPath, vision) {
   $("cfgQuality").value = String(qPct);
   $("cfgQualityVal").textContent = `${qPct}%`;
   $("cfgDrawGrid").checked = Boolean(s.draw_grid);
+  $("cfgDrawLastClick").checked = s.draw_last_click !== false;
+  $("cfgActReturnShot").checked = s.act_return_screenshot !== false;
   $("cfgOnnx").checked = Boolean(s.enable_onnx_vision);
   $("cfgDrawSom").checked = Boolean(s.draw_som);
   $("cfgDefaultMode").value = s.default_mode || "drive";
@@ -918,7 +938,10 @@ $("btnSaveSettings").addEventListener("click", () => {
     jpeg_quality: Number($("cfgQuality").value) / 100,
     draw_grid: $("cfgDrawGrid").checked,
     draw_som: $("cfgDrawSom").checked,
+    draw_last_click: $("cfgDrawLastClick").checked,
     enable_onnx_vision: $("cfgOnnx").checked,
+    act_return_screenshot: $("cfgActReturnShot").checked,
+    act_settle_ms: Number(currentSettings.act_settle_ms || 250),
     poll_interval_ms: Number($("cfgPollMs").value),
   });
 });
@@ -931,7 +954,10 @@ $("btnResetSettings").addEventListener("click", () => {
     jpeg_quality: 0.72,
     draw_grid: true,
     draw_som: false,
+    draw_last_click: true,
     enable_onnx_vision: true,
+    act_return_screenshot: true,
+    act_settle_ms: 250,
     poll_interval_ms: 700,
   };
   hydrateSettingsForm(defaults, $("cfgPaths").textContent.split("\n")[0]?.replace("配置文件: ", ""), null);

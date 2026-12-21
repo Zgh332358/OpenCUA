@@ -252,18 +252,19 @@ fn parse_vk(token: &str) -> Result<u16, String> {
     let vk = match t.as_str() {
         "ctrl" | "control" => VK_CONTROL.0,
         "shift" => VK_SHIFT.0,
-        "alt" | "option" => VK_MENU.0,
-        "win" | "super" | "cmd" | "meta" => VK_LWIN.0,
+        "alt" | "opt" | "option" => VK_MENU.0,
+        "win" | "super" | "meta" | "lwin" => VK_LWIN.0,
+        "cmd" | "command" => VK_LWIN.0,
         "enter" | "return" => VK_RETURN.0,
         "tab" => VK_TAB.0,
-        "space" => VK_SPACE.0,
+        "space" | "spacebar" => VK_SPACE.0,
         "esc" | "escape" => VK_ESCAPE.0,
-        "backspace" | "back" => VK_BACK.0,
-        "delete" | "del" => VK_DELETE.0,
-        "up" => VK_UP.0,
-        "down" => VK_DOWN.0,
-        "left" => VK_LEFT.0,
-        "right" => VK_RIGHT.0,
+        "backspace" | "back" | "bksp" => VK_BACK.0,
+        "delete" | "del" | "forwarddelete" => VK_DELETE.0,
+        "up" | "arrowup" => VK_UP.0,
+        "down" | "arrowdown" => VK_DOWN.0,
+        "left" | "arrowleft" => VK_LEFT.0,
+        "right" | "arrowright" => VK_RIGHT.0,
         "home" => VK_HOME.0,
         "end" => VK_END.0,
         "pageup" | "pgup" => VK_PRIOR.0,
@@ -293,16 +294,34 @@ fn parse_vk(token: &str) -> Result<u16, String> {
     Ok(vk)
 }
 
-pub fn drive_press(keys_spec: &str) -> Result<&'static str, String> {
-    check_modifier_guard()?;
-    let vks: Vec<u16> = keys_spec
+/// Normalize cross-platform hotkey chords for Windows:
+/// When an LLM emits macOS-style `cmd+c`, `cmd+l`, `cmd+v`, `cmd+shift+t`, translate `cmd`/`command`
+/// to `ctrl` so `cmd+l` focuses the browser address bar instead of locking Windows (`Win+L`)!
+pub fn normalize_chord_vks(keys_spec: &str) -> Result<Vec<u16>, String> {
+    let raw_tokens: Vec<String> = keys_spec
         .split('+')
-        .filter(|s| !s.trim().is_empty())
-        .map(parse_vk)
-        .collect::<Result<_, _>>()?;
-    if vks.is_empty() {
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if raw_tokens.is_empty() {
         return Err("empty key specification".into());
     }
+    let is_chord = raw_tokens.len() > 1;
+    let mut vks = Vec::with_capacity(raw_tokens.len());
+    for (idx, tok) in raw_tokens.iter().enumerate() {
+        let mapped = if is_chord && idx + 1 < raw_tokens.len() && (tok == "cmd" || tok == "command") {
+            "ctrl"
+        } else {
+            tok.as_str()
+        };
+        vks.push(parse_vk(mapped)?);
+    }
+    Ok(vks)
+}
+
+pub fn drive_press(keys_spec: &str) -> Result<&'static str, String> {
+    check_modifier_guard()?;
+    let vks = normalize_chord_vks(keys_spec)?;
     if vks.len() == 1 {
         send_inputs(&[
             key_input(vks[0], 0, KEYBD_EVENT_FLAGS(0)),
@@ -310,24 +329,31 @@ pub fn drive_press(keys_spec: &str) -> Result<&'static str, String> {
         ])?;
     } else {
         // Stagger modifier-down -> primary key -> modifier-up so Chromium/Electron reliably register Ctrl+V / Ctrl+A.
+        // Always release modifiers even if the primary key send fails so Ctrl/Shift/Alt never get stuck.
         let mods = &vks[..vks.len() - 1];
         let main_vk = vks[vks.len() - 1];
         let mod_downs: Vec<INPUT> = mods
             .iter()
             .map(|&vk| key_input(vk, 0, KEYBD_EVENT_FLAGS(0)))
             .collect();
-        send_inputs(&mod_downs)?;
-        std::thread::sleep(Duration::from_millis(15));
-        send_inputs(&[key_input(main_vk, 0, KEYBD_EVENT_FLAGS(0))])?;
-        std::thread::sleep(Duration::from_millis(12));
-        send_inputs(&[key_input(main_vk, 0, KEYEVENTF_KEYUP)])?;
-        std::thread::sleep(Duration::from_millis(15));
         let mod_ups: Vec<INPUT> = mods
             .iter()
             .rev()
             .map(|&vk| key_input(vk, 0, KEYEVENTF_KEYUP))
             .collect();
-        send_inputs(&mod_ups)?;
+
+        send_inputs(&mod_downs)?;
+        std::thread::sleep(Duration::from_millis(15));
+        let main_res = (|| -> Result<(), String> {
+            send_inputs(&[key_input(main_vk, 0, KEYBD_EVENT_FLAGS(0))])?;
+            std::thread::sleep(Duration::from_millis(12));
+            send_inputs(&[key_input(main_vk, 0, KEYEVENTF_KEYUP)])?;
+            Ok(())
+        })();
+        std::thread::sleep(Duration::from_millis(15));
+        let up_res = send_inputs(&mod_ups);
+        main_res?;
+        up_res?;
     }
     Ok("sendinput-press")
 }
@@ -423,4 +449,24 @@ pub fn background_type(text: &str, target: TargetBinding, fallback_hwnd: HWND) -
         }
     }
     Ok("postmessage-type")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_macos_cmd_chords_to_ctrl_and_keeps_standalone_win() {
+        // cmd+l must map to Ctrl+L (browser address bar), NOT Win+L (lock screen!)
+        assert_eq!(normalize_chord_vks("cmd+l").unwrap(), vec![VK_CONTROL.0, b'L' as u16]);
+        assert_eq!(
+            normalize_chord_vks("command+shift+t").unwrap(),
+            vec![VK_CONTROL.0, VK_SHIFT.0, b'T' as u16]
+        );
+        // Standalone win key still presses LWIN
+        assert_eq!(normalize_chord_vks("win").unwrap(), vec![VK_LWIN.0]);
+        // Aliases
+        assert_eq!(normalize_chord_vks("opt+f4").unwrap(), vec![VK_MENU.0, VK_F4.0]);
+        assert_eq!(normalize_chord_vks("bksp").unwrap(), vec![VK_BACK.0]);
+    }
 }

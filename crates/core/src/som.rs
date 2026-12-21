@@ -138,6 +138,49 @@ pub fn draw_coord_grid(img: &mut BgraImage, step_px: u32) {
     }
 }
 
+/// Overlay a high-contrast white-rimmed red crosshair target at `(cx, cy)` to show the model
+/// where the previous click actually landed (closed-loop visual drift correction, <0.1ms).
+pub fn draw_click_marker(img: &mut BgraImage, cx: i32, cy: i32) {
+    let white = [0xFF, 0xFF, 0xFF, 0xFF];
+    let red = [0x20, 0x20, 0xFF, 0xFF]; // bright red in BGRA
+    let rad = 14i32;
+
+    // 1) White outer ring (r in 13..=16) + bright red target ring (r in 12..=14)
+    for dy in -(rad + 2)..=(rad + 2) {
+        for dx in -(rad + 2)..=(rad + 2) {
+            let d2 = dx * dx + dy * dy;
+            if (196..=260).contains(&d2) {
+                set_px(img, cx + dx, cy + dy, white);
+            }
+        }
+    }
+    for dy in -(rad + 1)..=(rad + 1) {
+        for dx in -(rad + 1)..=(rad + 1) {
+            let d2 = dx * dx + dy * dy;
+            if (135..=210).contains(&d2) {
+                set_px(img, cx + dx, cy + dy, red);
+            }
+        }
+    }
+
+    // 2) Crosshair arms extending outside the ring
+    let arm = rad + 7;
+    fill_rect(img, cx - arm, cy - 1, arm * 2 + 1, 2, red);
+    fill_rect(img, cx - 1, cy - arm, 2, arm * 2 + 1, red);
+
+    // 3) Solid center dot with white border
+    for dy in -4..=4 {
+        for dx in -4..=4 {
+            let d2 = dx * dx + dy * dy;
+            if d2 <= 9 {
+                set_px(img, cx + dx, cy + dy, red);
+            } else if d2 <= 16 {
+                set_px(img, cx + dx, cy + dy, white);
+            }
+        }
+    }
+}
+
 /// Overlay Set-of-Mark bounding boxes and `#id` badges onto `img` in place.
 pub fn draw_som_overlay(img: &mut BgraImage, elements: &[UiElement]) {
     for el in elements {
@@ -168,5 +211,21 @@ mod tests {
         // Pixel at (100, 30) should be blended with the grid line color (no longer pure white)
         let idx = (30 * 960 + 100) * 4;
         assert!(img.pixels[idx + 2] < 0xFF);
+    }
+
+    #[test]
+    fn draws_click_marker_center_and_edges_safely() {
+        let mut img = BgraImage {
+            width: 200,
+            height: 200,
+            pixels: vec![0x00; 200 * 200 * 4],
+        };
+        draw_click_marker(&mut img, 100, 100);
+        // Center pixel must be bright red in BGRA: [0x20, 0x20, 0xFF, 0xFF]
+        let idx = (100 * 200 + 100) * 4;
+        assert_eq!(&img.pixels[idx..idx + 4], &[0x20, 0x20, 0xFF, 0xFF]);
+        // Edge clipping must never panic
+        draw_click_marker(&mut img, 0, 0);
+        draw_click_marker(&mut img, 199, 199);
     }
 }

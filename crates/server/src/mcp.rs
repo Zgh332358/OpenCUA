@@ -8,7 +8,7 @@ use std::sync::{mpsc::Sender, Arc, Mutex};
 use std::time::Instant;
 
 use serde_json::{json, Value};
-use win_cua_core::{Action, Mode, MouseButton, ObserveOptions};
+use win_cua_core::{Action, Mode, MouseButton};
 
 use crate::{now_ms, ConsoleState, EngineCmd};
 
@@ -218,7 +218,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "cua_act",
-            "description": "Execute one or more Windows GUI actions in sequence (click, double_click, right_click, move, scroll, type, paste, press, open_url, open_app, wait, element_press, element_type). Coordinates [x, y] are in the latest `cua_observe` frame space. Updates the live OpenCUA Web Console.",
+            "description": "Execute one or more Windows GUI actions in sequence (click, double_click, right_click, move, scroll, type, paste, press, open_url, open_app, wait, element_press, element_type). Coordinates [x, y] accept frame pixels OR fractional [0..1] ratios; macOS-style `cmd+...` chords auto-map to `ctrl+...`. By default (`return_screenshot: true`), waits for the UI to settle and atomically returns the updated screenshot (with 100px grid + a red-white crosshair marking where the click landed) and fresh elements/OCR — eliminating the need for a separate follow-up `cua_observe` call.",
             "inputSchema": {
                 "type": "object",
                 "required": ["actions"],
@@ -227,6 +227,14 @@ fn tool_definitions() -> Value {
                         "type": "string",
                         "enum": ["dry_run", "background", "drive"],
                         "description": "Optional per-call mode override; defaults to the current Console mode."
+                    },
+                    "return_screenshot": {
+                        "type": "boolean",
+                        "description": "Wait for UI settle and return the updated screenshot + elements/OCR atomically (defaults to Console setting, normally true)."
+                    },
+                    "settle_ms": {
+                        "type": "integer",
+                        "description": "Milliseconds to wait for screen change/settle before capturing the post-action screenshot (default 250; auto-extended to 850ms for open_url/open_app)."
                     },
                     "actions": {
                         "type": "array",
@@ -417,27 +425,10 @@ fn handle_tool_call(
                         .and_then(|v| v.as_u64())
                         .map(|p| format!("pid:{p}"))
                 });
-            let draw_grid = args
-                .get("draw_grid")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(cfg.draw_grid);
+            let draw_grid = args.get("draw_grid").and_then(|v| v.as_bool());
             let include_ocr = args.get("include_ocr").and_then(|v| v.as_bool()).unwrap_or(true);
-            let max_width = args
-                .get("max_width")
-                .and_then(|v| v.as_u64())
-                .map(|v| v as u32)
-                .unwrap_or(cfg.max_width);
-
-            let mut opts = ObserveOptions::default();
-            opts.target = target;
-            opts.max_width = max_width.clamp(480, 1920);
-            opts.draw_grid = draw_grid;
-            opts.draw_som = cfg.draw_som;
-            opts.include_uia = true;
-            opts.include_ocr = include_ocr;
-            opts.force_ocr = include_ocr;
-            opts.detect_icons = include_ocr && cfg.enable_onnx_vision;
-            opts.jpeg_quality = cfg.jpeg_quality;
+            let max_width = args.get("max_width").and_then(|v| v.as_u64()).map(|v| v as u32);
+            let opts = cfg.to_observe_options(target, include_ocr, draw_grid, max_width);
 
             let (rtx, rrx) = std::sync::mpsc::channel();
             let _ = tx.send(EngineCmd::Observe(opts, rtx));
@@ -550,11 +541,24 @@ fn handle_tool_call(
         }
 
         "cua_act" => {
+            let (default_mode, cfg) = state
+                .lock()
+                .map(|s| (s.mode, s.settings.clone()))
+                .unwrap_or_else(|_| (Mode::Drive, crate::CuaSettings::default()));
             let mode = args
                 .get("mode")
                 .and_then(|v| v.as_str())
                 .and_then(parse_mode)
-                .unwrap_or_else(|| state.lock().map(|s| s.mode).unwrap_or(Mode::Drive));
+                .unwrap_or(default_mode);
+            let return_screenshot = args
+                .get("return_screenshot")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(cfg.act_return_screenshot);
+            let settle_ms = args
+                .get("settle_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(cfg.act_settle_ms)
+                .min(3000);
 
             let Some(arr) = args.get("actions").and_then(|v| v.as_array()) else {
                 return tool_err("Missing `actions` array");
@@ -577,13 +581,62 @@ fn handle_tool_call(
                 .collect::<Vec<_>>()
                 .join(" ; ");
 
+            let observe_opts = if return_screenshot && mode != Mode::DryRun {
+                Some(cfg.to_observe_options(None, true, None, None))
+            } else {
+                None
+            };
+
             let (rtx, rrx) = std::sync::mpsc::channel();
-            let _ = tx.send(EngineCmd::ActBatch(mode, actions, rtx));
+            let _ = tx.send(EngineCmd::ActAndObserve {
+                mode,
+                actions,
+                observe_opts,
+                settle_ms,
+                auto_release: cfg.auto_release_capture,
+                reply: rtx,
+            });
             match rrx.recv() {
-                Ok(batch) => {
+                Ok((batch, obs_opt)) => {
                     let elapsed = t0.elapsed().as_millis() as u64;
                     let all_ok = batch.results.iter().all(|r| r.ok);
-                    let detail = serde_json::to_string_pretty(&batch).unwrap_or_default();
+                    let batch_json = serde_json::to_string_pretty(&batch).unwrap_or_default();
+
+                    if let Some(Ok(obs)) = obs_opt {
+                        let b64 = obs.jpeg_base64.clone();
+                        let obs_text = format_observe_text(&obs);
+                        let marker_tag = obs
+                            .click_marker
+                            .map(|[mx, my]| format!(" · 准星({mx},{my})"))
+                            .unwrap_or_default();
+                        if let Ok(mut st) = state.lock() {
+                            st.latest_frame = Some(obs);
+                            st.last_frame_updated_ms = now_ms();
+                            st.push_event(
+                                "mcp",
+                                "cua_act+obs",
+                                &format!("[{mode:?}] {}{marker_tag}", truncate_chars(&action_summary, 64)),
+                                all_ok,
+                                elapsed,
+                                &truncate_chars(&batch_json, 180),
+                            );
+                        }
+                        return json!({
+                            "content": [
+                                {
+                                    "type": "image",
+                                    "data": b64,
+                                    "mimeType": "image/jpeg"
+                                },
+                                {
+                                    "type": "text",
+                                    "text": format!("[Action Results]\n{batch_json}\n\n[Post-Action Screen]\n{obs_text}")
+                                }
+                            ],
+                            "isError": !all_ok
+                        });
+                    }
+
                     if let Ok(mut st) = state.lock() {
                         st.push_event(
                             "mcp",
@@ -591,11 +644,11 @@ fn handle_tool_call(
                             &format!("[{mode:?}] {}", truncate_chars(&action_summary, 72)),
                             all_ok,
                             elapsed,
-                            &truncate_chars(&detail, 200),
+                            &truncate_chars(&batch_json, 200),
                         );
                     }
                     json!({
-                        "content": [{ "type": "text", "text": detail }],
+                        "content": [{ "type": "text", "text": batch_json }],
                         "isError": !all_ok
                     })
                 }
@@ -731,6 +784,11 @@ fn format_observe_text(obs: &crate::ObserveHttpResponse) -> String {
         "Frame {}x{}px (screen region {:?}, frame_id={}, elapsed={}ms, foreground_elevated={})\n",
         obs.width, obs.height, obs.region, obs.frame_id, obs.elapsed_ms, obs.foreground_elevated
     ));
+    if let Some([mx, my]) = obs.click_marker {
+        out.push_str(&format!(
+            "[Visual Feedback] Red-white crosshair drawn at previous click ({mx}, {my}) — inspect whether it landed on the intended control.\n"
+        ));
+    }
     if !obs.elements.is_empty() {
         out.push_str("\n[UI / OmniParser Elements] (use #id or center [cx, cy]):\n");
         for el in obs.elements.iter().take(60) {

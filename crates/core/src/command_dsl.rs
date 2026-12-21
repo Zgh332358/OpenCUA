@@ -242,10 +242,49 @@ fn unquote_rest(rest: &str) -> String {
     t.replace("\\n", "\n")
 }
 
+/// Strip Markdown list/bullet prefixes (`1. `, `- `, `* `, `` ` ``) and normalize curly quotes.
+fn sanitize_dsl_line(raw: &str) -> String {
+    let mut s = raw
+        .trim()
+        .replace(['\u{201C}', '\u{201D}', '\u{201E}'], "\"")
+        .replace(['\u{2018}', '\u{2019}'], "'");
+    // Strip leading bullets or backticks
+    loop {
+        let trimmed = s.trim_start();
+        if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("• "))
+            .or_else(|| trimmed.strip_prefix("> "))
+        {
+            s = rest.to_string();
+            continue;
+        }
+        // Strip leading numbered list prefix like `1. ` or `2) `
+        let bytes = trimmed.as_bytes();
+        let mut digits = 0usize;
+        while digits < bytes.len() && bytes[digits].is_ascii_digit() {
+            digits += 1;
+        }
+        if digits > 0 && digits + 1 < bytes.len() && (bytes[digits] == b'.' || bytes[digits] == b')') && bytes[digits + 1] == b' ' {
+            s = trimmed[digits + 2..].to_string();
+            continue;
+        }
+        break;
+    }
+    let s = s.trim().trim_matches('`').trim().to_string();
+    s
+}
+
 /// Parse one complete DSL command line into `ParsedLine`.
 /// Returns `Ok(None)` for blank lines, comments, or markdown fence markers.
 pub fn parse_command_line(raw_line: &str) -> Result<Option<ParsedLine>, String> {
-    let trimmed = raw_line.trim();
+    let raw_trimmed = raw_line.trim();
+    if raw_trimmed.is_empty() || raw_trimmed.starts_with("```") || raw_trimmed.starts_with("//") {
+        return Ok(None);
+    }
+    let cleaned = sanitize_dsl_line(raw_trimmed);
+    let trimmed = cleaned.as_str();
     if trimmed.is_empty() || trimmed.starts_with("```") || trimmed.starts_with("//") {
         return Ok(None);
     }
@@ -655,5 +694,13 @@ mod tests {
         let acts = parse_xml_tool_calls(xml);
         assert_eq!(acts.len(), 1);
         assert!(matches!(acts[0], Action::InspectRegion { x: 480, y: 60, w: 480, h: 250 }));
+    }
+
+    #[test]
+    fn sanitizes_markdown_prefixes_and_curly_quotes() {
+        let p1 = parse_command_line("1. `click 0.52 0.38`").unwrap().unwrap();
+        assert!(matches!(p1, ParsedLine::Action(Action::Click { x, y, .. }) if (x - 0.52).abs() < 1e-6 && (y - 0.38).abs() < 1e-6));
+        let p2 = parse_command_line("- paste “阶跃星辰”").unwrap().unwrap();
+        assert!(matches!(p2, ParsedLine::Action(Action::Paste { ref text }) if text == "阶跃星辰"));
     }
 }

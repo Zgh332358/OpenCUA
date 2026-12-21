@@ -15,9 +15,11 @@ Use the `opencua` MCP server tools whenever the user asks to inspect or operate 
 
 ## 2. Fast & Accurate Observe → Act Loop
 
-1. **Direct OS launch first**: If the task starts with opening a website or app, call `cua_act` with `open_url` or `open_app` + `wait` (e.g. `1200ms`) before taking the first screenshot.
-2. **Observe with 100px coordinate grid**: Call `cua_observe` (`draw_grid: true`, `include_ocr: true`). It returns both the 960p JPEG screenshot and fused UIA / OmniParser v2 / PP-OCRv5 coordinates in frame space.
-3. **Click, type & scroll**:
+1. **Direct OS launch first**: If the task starts with opening a website or app, call `cua_act` with `open_url` or `open_app` — by default `cua_act` waits for the window to settle and **automatically returns the fresh 960p screenshot + elements/OCR** (`return_screenshot: true`), so you do NOT need a separate `cua_observe` call after every action!
+2. **Use `cua_observe` only when needed**: Call `cua_observe` for the initial screen snapshot (when not starting with `open_url`/`open_app`) or when inspecting a specific target window (`target: "pid:..."`).
+3. **Click, type, scroll & closed-loop crosshair correction**:
+   - Coordinates `[x, y]` accept either frame pixels or fractional `[0..1]` ratios; macOS-style `cmd+...` chords auto-translate to `ctrl+...`.
+   - After any click, the returned screenshot draws a **red-white crosshair** showing exactly where the click landed — check it immediately and adjust if slightly off-target.
    - Prefer `paste` over `type` for Chinese or non-ASCII text (clipboard-safe IME bypass).
    - Batch short deterministic sequences in one `cua_act` call (e.g. `click` search box → `paste` query → `press` `"enter"`).
    - Use `scroll` with negative `delta` (e.g. `-420`) to scroll down.

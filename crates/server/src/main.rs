@@ -18,8 +18,8 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 use win_cua_core::{
-    ActResult, Action, BatchActResult, DisplayInfo, Mode, ObserveOptions, ObserveTimings, OcrLine, SafetyStatus,
-    TargetBinding, UiElement, WindowInfo,
+    ActResult, Action, BatchActResult, DisplayInfo, Mode, ObserveOptions, ObserveResult, ObserveTimings, OcrLine,
+    SafetyStatus, TargetBinding, UiElement, WindowInfo,
 };
 
 const INDEX_HTML: &str = include_str!("index.html");
@@ -37,9 +37,31 @@ pub struct ObserveHttpResponse {
     pub foreground_elevated: bool,
     pub elements: Vec<UiElement>,
     pub ocr_lines: Vec<OcrLine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub click_marker: Option<[i32; 2]>,
     pub elapsed_ms: u64,
     pub timings: ObserveTimings,
     pub jpeg_base64: String,
+}
+
+impl ObserveHttpResponse {
+    fn from_result(o: ObserveResult) -> Self {
+        Self {
+            width: o.width,
+            height: o.height,
+            region: o.region,
+            frame_id: o.frame_id,
+            changed: o.changed,
+            target: o.target,
+            foreground_elevated: o.foreground_elevated,
+            elements: o.elements,
+            ocr_lines: o.ocr_lines,
+            click_marker: o.click_marker,
+            elapsed_ms: o.elapsed_ms,
+            timings: o.timings,
+            jpeg_base64: base64::engine::general_purpose::STANDARD.encode(&o.jpeg),
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -64,7 +86,12 @@ pub struct CuaSettings {
     pub jpeg_quality: f32,
     pub draw_grid: bool,
     pub draw_som: bool,
+    /// Overlay a red-white crosshair on the post-action frame showing where the previous click landed.
+    pub draw_last_click: bool,
     pub enable_onnx_vision: bool,
+    /// When true, MCP `cua_act` waits for UI settle and returns the fresh screenshot atomically (halves round-trips).
+    pub act_return_screenshot: bool,
+    pub act_settle_ms: u64,
     pub poll_interval_ms: u64,
 }
 
@@ -77,7 +104,10 @@ impl Default for CuaSettings {
             jpeg_quality: 0.72,
             draw_grid: true,
             draw_som: false,
+            draw_last_click: true,
             enable_onnx_vision: true,
+            act_return_screenshot: true,
+            act_settle_ms: 250,
             poll_interval_ms: 700,
         }
     }
@@ -87,8 +117,31 @@ impl CuaSettings {
     pub fn sanitized(mut self) -> Self {
         self.max_width = self.max_width.clamp(480, 1920);
         self.jpeg_quality = self.jpeg_quality.clamp(0.45, 0.95);
+        self.act_settle_ms = self.act_settle_ms.min(3000);
         self.poll_interval_ms = self.poll_interval_ms.clamp(350, 5000);
         self
+    }
+
+    /// Single source of truth for building `ObserveOptions` from persisted `CuaSettings` with optional overrides.
+    pub fn to_observe_options(
+        &self,
+        target: Option<String>,
+        include_ocr: bool,
+        draw_grid: Option<bool>,
+        max_width: Option<u32>,
+    ) -> ObserveOptions {
+        let mut opts = ObserveOptions::default();
+        opts.target = target;
+        opts.max_width = max_width.unwrap_or(self.max_width).clamp(480, 1920);
+        opts.draw_grid = draw_grid.unwrap_or(self.draw_grid);
+        opts.draw_som = self.draw_som;
+        opts.draw_last_click = self.draw_last_click;
+        opts.include_uia = true;
+        opts.include_ocr = include_ocr;
+        opts.force_ocr = include_ocr;
+        opts.detect_icons = include_ocr && self.enable_onnx_vision;
+        opts.jpeg_quality = self.jpeg_quality;
+        opts
     }
 
     pub fn config_path() -> PathBuf {
@@ -227,6 +280,15 @@ pub enum EngineCmd {
     InspectRegion([i32; 4], Sender<Result<ObserveHttpResponse, String>>),
     Act(Mode, Action, Sender<ActResult>),
     ActBatch(Mode, Vec<Action>, Sender<BatchActResult>),
+    /// Atomic MCP Act + smart UI settle + post-action Observe (with click crosshair) + optional auto-release.
+    ActAndObserve {
+        mode: Mode,
+        actions: Vec<Action>,
+        observe_opts: Option<ObserveOptions>,
+        settle_ms: u64,
+        auto_release: bool,
+        reply: Sender<(BatchActResult, Option<Result<ObserveHttpResponse, String>>)>,
+    },
 }
 
 #[cfg(windows)]
@@ -275,20 +337,7 @@ fn spawn_engine() -> Result<Sender<EngineCmd>, String> {
                         let _ = reply.send(engine.windows());
                     }
                     EngineCmd::Observe(opts, reply) => {
-                        let res = engine.observe(&opts).map(|o| ObserveHttpResponse {
-                            width: o.width,
-                            height: o.height,
-                            region: o.region,
-                            frame_id: o.frame_id,
-                            changed: o.changed,
-                            target: o.target,
-                            foreground_elevated: o.foreground_elevated,
-                            elements: o.elements,
-                            ocr_lines: o.ocr_lines,
-                            elapsed_ms: o.elapsed_ms,
-                            timings: o.timings,
-                            jpeg_base64: base64::engine::general_purpose::STANDARD.encode(&o.jpeg),
-                        });
+                        let res = engine.observe(&opts).map(ObserveHttpResponse::from_result);
                         let _ = reply.send(res);
                     }
                     EngineCmd::InspectRegion(frame_rect, reply) => {
@@ -298,24 +347,12 @@ fn spawn_engine() -> Result<Sender<EngineCmd>, String> {
                         opts.max_width = 1280;
                         opts.draw_grid = false;
                         opts.draw_som = false;
+                        opts.draw_last_click = false;
                         opts.include_uia = false;
                         opts.include_ocr = true;
                         opts.force_ocr = true;
                         opts.jpeg_quality = 0.85;
-                        let res = engine.observe(&opts).map(|o| ObserveHttpResponse {
-                            width: o.width,
-                            height: o.height,
-                            region: o.region,
-                            frame_id: o.frame_id,
-                            changed: o.changed,
-                            target: o.target,
-                            foreground_elevated: o.foreground_elevated,
-                            elements: o.elements,
-                            ocr_lines: o.ocr_lines,
-                            elapsed_ms: o.elapsed_ms,
-                            timings: o.timings,
-                            jpeg_base64: base64::engine::general_purpose::STANDARD.encode(&o.jpeg),
-                        });
+                        let res = engine.observe(&opts).map(ObserveHttpResponse::from_result);
                         let _ = reply.send(res);
                     }
                     EngineCmd::Act(mode, action, reply) => {
@@ -323,6 +360,48 @@ fn spawn_engine() -> Result<Sender<EngineCmd>, String> {
                     }
                     EngineCmd::ActBatch(mode, actions, reply) => {
                         let _ = reply.send(engine.act_batch(mode, &actions));
+                    }
+                    EngineCmd::ActAndObserve {
+                        mode,
+                        actions,
+                        observe_opts,
+                        settle_ms,
+                        auto_release,
+                        reply,
+                    } => {
+                        let batch = engine.act_batch(mode, &actions);
+                        let obs_opt = if let Some(opts) = observe_opts {
+                            if mode != Mode::DryRun && batch.completed > 0 {
+                                let has_launch = actions
+                                    .iter()
+                                    .any(|a| matches!(a, Action::OpenUrl { .. } | Action::OpenApp { .. }));
+                                let has_explicit_wait = actions.iter().any(|a| matches!(a, Action::Wait { .. }));
+                                let wait_ms = if has_launch && !has_explicit_wait {
+                                    settle_ms.max(850)
+                                } else {
+                                    settle_ms
+                                };
+                                if wait_ms > 0 {
+                                    if engine.has_active_capture() {
+                                        let _ = engine.wait_for_screen_change(wait_ms);
+                                        // Brief extra settle for CSS/paint transitions after first frame diff
+                                        std::thread::sleep(std::time::Duration::from_millis(80));
+                                    } else {
+                                        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+                                    }
+                                }
+                                let obs_res = engine.observe(&opts).map(ObserveHttpResponse::from_result);
+                                if auto_release {
+                                    engine.release_capture();
+                                }
+                                Some(obs_res)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        let _ = reply.send((batch, obs_opt));
                     }
                 }
             }

@@ -48,8 +48,22 @@ struct JpegCacheKey {
     max_width: u32,
     draw_som: bool,
     draw_grid: bool,
+    click_marker: Option<[i32; 2]>,
     quality_bits: u32,
     uia_count: usize,
+}
+
+/// Normalize frame coordinates: if a VLM emits fractional `[0.0, 1.0]` coordinates
+/// (e.g. `(0.52, 0.38)` or `(0.0, 0.5)`), scale them cleanly into `[0..frame_w, 0..frame_h]`.
+/// Integer pixel coordinates (including `(0, 0)` and `(1, 1)`) pass through untouched.
+pub fn normalize_frame_coord(fx: f64, fy: f64, frame_w: u32, frame_h: u32) -> (f64, f64) {
+    let in_unit = (0.0..=1.0).contains(&fx) && (0.0..=1.0).contains(&fy);
+    let has_fraction = (fx > 0.0 && fx < 1.0) || (fy > 0.0 && fy < 1.0);
+    if in_unit && has_fraction {
+        (fx * frame_w.max(1) as f64, fy * frame_h.max(1) as f64)
+    } else {
+        (fx, fy)
+    }
 }
 
 #[cfg(windows)]
@@ -63,6 +77,9 @@ pub struct WinCuaEngine {
     last_frame_size: [u32; 2],
     last_stream_key: isize,
     last_target: Option<(TargetBinding, isize)>,
+    /// Physical screen coordinates `(sx, sy)` of the most recent click, used once to draw a
+    /// red-white crosshair on the next observed frame for closed-loop drift feedback.
+    last_click_screen: Option<(f64, f64)>,
     jpeg_cache: Option<(JpegCacheKey, Vec<u8>)>,
 }
 
@@ -97,6 +114,7 @@ impl WinCuaEngine {
             last_frame_size: [1920, 1080],
             last_stream_key: -1,
             last_target: None,
+            last_click_screen: None,
             jpeg_cache: None,
         })
     }
@@ -259,6 +277,23 @@ impl WinCuaEngine {
             (lines, o_ms, 0u64, prov)
         };
 
+        // Project last click (if requested and inside this frame's screen region) into frame space.
+        let click_marker = if opts.draw_last_click {
+            self.last_click_screen.take().and_then(|(sx, sy)| {
+                let rx = sx - region[0] as f64;
+                let ry = sy - region[1] as f64;
+                if rx >= 0.0 && ry >= 0.0 && rx <= region[2] as f64 && ry <= region[3] as f64 {
+                    let fx = (rx * width.max(1) as f64 / region[2].max(1) as f64).round() as i32;
+                    let fy = (ry * height.max(1) as f64 / region[3].max(1) as f64).round() as i32;
+                    Some([fx.clamp(0, width.saturating_sub(1) as i32), fy.clamp(0, height.saturating_sub(1) as i32)])
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+
         let cache_key = JpegCacheKey {
             stream_key,
             frame_id,
@@ -266,45 +301,33 @@ impl WinCuaEngine {
             max_width: max_w,
             draw_som: opts.draw_som,
             draw_grid: opts.draw_grid,
+            click_marker,
             quality_bits: quality.to_bits(),
             uia_count: if opts.draw_som { elements.len() } else { 0 },
         };
 
-        let (jpeg, jpeg_ms, cache_hit) = if !changed {
-            if let Some((k, cached)) = &self.jpeg_cache {
-                if *k == cache_key {
-                    (cached.clone(), 0u64, true)
-                } else {
-                    let t_som = std::time::Instant::now();
-                    if opts.draw_grid {
-                        som::draw_coord_grid(&mut bgra, 100);
-                    }
-                    if opts.draw_som && !elements.is_empty() {
-                        som::draw_som_overlay(&mut bgra, &elements);
-                    }
-                    scale_ms += t_som.elapsed().as_millis() as u64;
-                    let t_jpg = std::time::Instant::now();
-                    let encoded = self.capturer.encode_jpeg(&bgra, quality)?;
-                    let jms = t_jpg.elapsed().as_millis() as u64;
-                    self.jpeg_cache = Some((cache_key, encoded.clone()));
-                    (encoded, jms, false)
-                }
-            } else {
-                let t_som = std::time::Instant::now();
-                if opts.draw_som && !elements.is_empty() {
-                    som::draw_som_overlay(&mut bgra, &elements);
-                }
-                scale_ms += t_som.elapsed().as_millis() as u64;
-                let t_jpg = std::time::Instant::now();
-                let encoded = self.capturer.encode_jpeg(&bgra, quality)?;
-                let jms = t_jpg.elapsed().as_millis() as u64;
-                self.jpeg_cache = Some((cache_key, encoded.clone()));
-                (encoded, jms, false)
-            }
+        // Single unified overlay + JPEG cache path (ensures draw_grid, draw_som, and click_marker
+        // are applied consistently on both fresh and cache-missed frames).
+        let cached_hit = if !changed {
+            self.jpeg_cache
+                .as_ref()
+                .and_then(|(k, cached)| (*k == cache_key).then(|| cached.clone()))
+        } else {
+            None
+        };
+
+        let (jpeg, jpeg_ms, cache_hit) = if let Some(cached) = cached_hit {
+            (cached, 0u64, true)
         } else {
             let t_som = std::time::Instant::now();
+            if opts.draw_grid {
+                som::draw_coord_grid(&mut bgra, 100);
+            }
             if opts.draw_som && !elements.is_empty() {
                 som::draw_som_overlay(&mut bgra, &elements);
+            }
+            if let Some([mx, my]) = click_marker {
+                som::draw_click_marker(&mut bgra, mx, my);
             }
             scale_ms += t_som.elapsed().as_millis() as u64;
             let t_jpg = std::time::Instant::now();
@@ -328,6 +351,7 @@ impl WinCuaEngine {
             foreground_elevated: probe::is_foreground_elevated(),
             elements,
             ocr_lines,
+            click_marker,
             elapsed_ms: total_ms,
             timings: ObserveTimings {
                 capture_ms,
@@ -345,8 +369,9 @@ impl WinCuaEngine {
     }
 
     fn frame_to_screen(&self, fx: f64, fy: f64) -> (f64, f64) {
-        let sx = self.last_region[0] as f64 + fx * (self.last_region[2] as f64 / self.last_frame_size[0] as f64);
-        let sy = self.last_region[1] as f64 + fy * (self.last_region[3] as f64 / self.last_frame_size[1] as f64);
+        let (nfx, nfy) = normalize_frame_coord(fx, fy, self.last_frame_size[0], self.last_frame_size[1]);
+        let sx = self.last_region[0] as f64 + nfx * (self.last_region[2] as f64 / self.last_frame_size[0].max(1) as f64);
+        let sy = self.last_region[1] as f64 + nfy * (self.last_region[3] as f64 / self.last_frame_size[1].max(1) as f64);
         (sx, sy)
     }
 
@@ -371,6 +396,7 @@ impl WinCuaEngine {
         // Fast native OS tools work in BOTH Background and Drive modes without moving the mouse!
         match action {
             Action::OpenApp { name } => {
+                self.last_click_screen = None;
                 return match tools::open_app(name) {
                     Ok((via, msg)) => ActResult {
                         ok: true,
@@ -385,6 +411,7 @@ impl WinCuaEngine {
                 };
             }
             Action::OpenUrl { url, browser } => {
+                self.last_click_screen = None;
                 return match tools::open_url(url, browser.as_deref()) {
                     Ok((via, msg)) => ActResult {
                         ok: true,
@@ -399,6 +426,7 @@ impl WinCuaEngine {
                 };
             }
             Action::FocusWindow { target } => {
+                self.last_click_screen = None;
                 return match tools::focus_window(target) {
                     Ok(msg) => ActResult {
                         ok: true,
@@ -514,17 +542,22 @@ impl WinCuaEngine {
             }
             Action::Click { x, y, button, double } => {
                 let (sx, sy) = self.frame_to_screen(*x, *y);
-                match mode {
+                let out = match mode {
                     Mode::Drive => input::drive_click(sx, sy, *button, *double),
                     Mode::Background => match self.last_target {
                         Some((binding, _)) => input::background_click(sx, sy, *button, binding),
                         None => Err("background click requires observing with a bound target app".into()),
                     },
                     Mode::DryRun => unreachable!(),
+                };
+                if out.is_ok() {
+                    self.last_click_screen = Some((sx, sy));
                 }
+                out
             }
             Action::Scroll { x, y, dy } => {
                 let (sx, sy) = self.frame_to_screen(*x, *y);
+                self.last_click_screen = None;
                 match mode {
                     Mode::Drive => input::drive_scroll(sx, sy, *dy),
                     Mode::Background => match self.last_target {
@@ -618,5 +651,19 @@ impl WinCuaEngine {
             total: actions.len(),
             results,
         }
+    }
+}
+
+#[cfg(test)]
+mod coord_tests {
+    use super::normalize_frame_coord;
+
+    #[test]
+    fn scales_fractional_unit_coords_and_preserves_pixel_coords() {
+        assert_eq!(normalize_frame_coord(0.5, 0.25, 960, 540), (480.0, 135.0));
+        assert_eq!(normalize_frame_coord(0.0, 0.5, 960, 540), (0.0, 270.0));
+        assert_eq!(normalize_frame_coord(480.0, 220.0, 960, 540), (480.0, 220.0));
+        assert_eq!(normalize_frame_coord(0.0, 0.0, 960, 540), (0.0, 0.0));
+        assert_eq!(normalize_frame_coord(1.0, 1.0, 960, 540), (1.0, 1.0));
     }
 }
