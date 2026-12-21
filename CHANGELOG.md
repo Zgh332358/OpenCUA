@@ -1,0 +1,52 @@
+# 更新日志（Changelog）
+
+> **说明**：OpenCUA (WinCUA) 当前处于**实验性测试阶段（Beta）**，所有版本均在 Windows 11 实机环境中完成构建与验证。
+
+---
+
+## `v0.5.0-beta` (2026-12-21) — MiniSkydive P0 工程三件套 + Step Code 插件 v0.2.0-beta
+
+### 核心引擎（`win-cua-core`）
+- **点击红白十字准星闭环纠偏**：新增 `som::draw_click_marker()`（零依赖 BGRA 绘制，`<0.1ms`）；`WinCuaEngine` 记录最近一次点击落点并在下一帧自动绘制白边红圈十字准星（消费一次后清空，切窗口/滚动/打开 URL 自动清除）。
+- **统一覆盖层与 JPEG 缓存路径**：合并 `observe()` 中 3 处重复覆盖层与编码逻辑，修复新帧偶发漏画 100px 坐标网格的缺陷，并将 `click_marker` 纳入 `JpegCacheKey`。
+- **小数比例坐标自动兼容**：`normalize_frame_coord()` 自动将 `[0.0, 1.0]` 内的真小数坐标缩放到帧像素尺寸，整数坐标保持原样。
+- **跨平台快捷键安全映射与防卡键**：`normalize_chord_vks()` 自动将组合键中的 macOS `cmd+l / cmd+c / cmd+shift+t` 映射为 Windows `ctrl+...`（防止模型误触发 `Win+L` 锁屏），并确保 `drive_press` 异常路径强制释放修饰键 `KEYUP`。
+- **流式 DSL 清洗加固**：自动剥离 Markdown 列表/编号前缀（`1. ` / `- ` / `` ` ``）并规范中英文弯引号。
+- **测试扩展**：全仓单元测试提升至 **23 / 23 全部通过**。
+
+### Step Code 插件与右侧控制台（`win-cua-server` · `stepcode-CUA v0.2.0-beta`）
+- **原子化 `cua_act`（执行 + 等待稳定 + 自动返新图）**：新增 `EngineCmd::ActAndObserve` 与 `return_screenshot` / `settle_ms` 参数，一次 MCP 往返同步完成执行、等待画面变化、返回新截图（带 100px 网格与红白准星）并自动释放黄框，多步任务轮次直接减半。
+- **单一配置转换**：新增 `CuaSettings::to_observe_options()` 与 `ObserveHttpResponse::from_result()`，消除 MCP 与 HTTP 通道参数重复拼装。
+- **右侧控制台 `CUA 设置` 扩展**：新增「点击后绘制红白十字准星」与「`cua_act` 执行后自动返回新截图」两项持久化开关。
+
+### 文档
+- 新增竞品工程调研文档 [docs/MINISKYDIVE_ENGINEERING_NOTES.md](docs/MINISKYDIVE_ENGINEERING_NOTES.md)。
+
+---
+
+## `v0.4.0-beta` (2026-12-18) — Freefall 三大架构嫁接 + Step Code 插件首发
+
+- **Freefall 架构精华嫁接**：引入逐行流式命令 DSL 与 `StreamGuard`、执行前 `stale_target` COM 复核、点击关键词安全底线 + 零宽字符清洗、`TARGET_NOT_IN_FRONT` 前台防劫持校验与离线仿真回归套件 `sim_harness.rs`。
+- **XML `<tool_call>` 容错恢复**：修复 `step-5` 滑回原生 XML `<tool_call_*>` 时被兜底解析误判为 `done=true` 提前结束交付的问题。
+- **独立 Step Code 插件端首发（`stepcode-CUA v0.1.0-beta` → `v0.1.1-beta`）**：`win-cua-server --mcp` 单进程双通道提供 7 个 MCP 工具 + 可嵌入 Step Code 右侧 `浏览器 (Ctrl+T)` 面板的实时 Web 控制台、持久化 `CUA 设置` 与默认采屏后自动释放桌面黄色边框。
+
+---
+
+## `v0.3.0-beta` (2026-12-17) — 端侧 ONNX 视觉管线（OmniParser v2 + PP-OCRv5 Mobile）
+
+- 集成 `ort 2.0.0-rc.15`（DirectML / CPU 自动回退）、OmniParser v2 `icon_detect.onnx`、官方 PP-OCRv5 Mobile ONNX（BGR 通道顺序、DBNet 横向行合并、双线性缩放、按宽排序批推理）与 `8×4` 视频级脏块缓存（冷帧 723ms / 静态热帧 20ms / 局部脏块 316ms）。
+- 设置面板新增端侧模型状态卡片与一键拉取功能。
+
+---
+
+## `v0.2.0-beta` (2026-12-17) — Unified ReAct、Direct Drive 加固与离线报告交付
+
+- 移除僵化三分支路由，升级为统一自主 ReAct 循环 + 100px 坐标标尺网格 + L1 `web_search` / `web_fetch` + Path-A 受限 PowerShell 沙箱。
+- 默认切换至 `Drive` 模式，加固 `SendInput` 组合键时序、剪贴板安全粘贴中文（180ms 恢复保护）与点击到输入的 160ms 焦点稳定等待。
+- 修复 Fluent UI `<Card>` 布局压扁，新增 `DeliverableViewer` 与离线 `.html` / `.md` 报告自动归档及原生 `ShellExecuteW` 一键打开。
+
+---
+
+## `v0.1.0-beta` (2026-12-16) — WinCUA Rust + Tauri v2 骨架首发
+
+- 实现 WGC + D3D11 Staging 零拷贝采屏、单次 `CacheRequest` IUIAutomation 无障碍树、WinRT OCR 兜底、`Esc × 2` 全局低级键盘/鼠标急停钩子、Tauri v2 + Fluent UI React v9 桌面工作台。
