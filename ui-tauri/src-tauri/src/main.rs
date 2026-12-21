@@ -17,6 +17,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use win_cua_core::attention::{self, ScreenSnapshot};
 use win_cua_core::command_dsl::ParsedLine;
+use win_cua_core::notebook::TaskNotebook;
 use win_cua_core::step_governor::{HARD_MAX_STEPS, ObservationVerdict, StepGovernor, StepTransition};
 use win_cua_core::vision_onnx::VisionModelStatus;
 use win_cua_core::{
@@ -677,6 +678,7 @@ fn start_agent(
             let initial_steps = req.max_steps.unwrap_or(cfg.model.max_steps).clamp(1, HARD_MAX_STEPS);
             let adaptive_steps = req.adaptive_steps.unwrap_or(cfg.model.adaptive_steps);
             let mut governor = StepGovernor::new(initial_steps, adaptive_steps);
+            let mut notebook = TaskNotebook::new(&req.task);
             let mut history: Vec<String> = Vec::new();
             let mut step_records: Vec<StepRecord> = Vec::new();
             let mut approve_all_run = false;
@@ -1005,6 +1007,8 @@ fn start_agent(
                     let mut prev_action_kind: u8 = 0; // 1 = focus trigger, 2 = text entry
 
                     let budget_prompt_line = governor.prompt_budget_line(step);
+                    let notebook_anchor = notebook.format_prompt_anchor(8);
+                    let mut notebook_updated = false;
                     let stream_outcome = match agent::stream_unified_react(
                         &cfg.model,
                         &req.task,
@@ -1012,6 +1016,7 @@ fn start_agent(
                         step,
                         cur_budget,
                         Some(&budget_prompt_line),
+                        Some(&notebook_anchor),
                         visual_arg,
                         &history,
                         stagnation_warning.as_deref(),
@@ -1023,6 +1028,37 @@ fn start_agent(
                                 ParsedLine::Thought(th) => {
                                     if step_thought.is_empty() {
                                         step_thought = th;
+                                    }
+                                    true
+                                }
+                                ParsedLine::Plan(items) => {
+                                    let count = notebook.set_plan(items);
+                                    notebook_updated = true;
+                                    let msg = format!("OK[notebook]:已建立任务清单（共 {count} 项）");
+                                    ui_results.push(msg.clone());
+                                    history_results.push(msg);
+                                    true
+                                }
+                                ParsedLine::Check(id) => {
+                                    let ok = notebook.set_checked(id, true);
+                                    notebook_updated = true;
+                                    let (done_n, total_n) = notebook.completion_stats();
+                                    let msg = if ok {
+                                        format!("OK[notebook]:已完成检查项 #{id}（进度 {done_n}/{total_n}）")
+                                    } else {
+                                        format!("WARN[notebook]:未找到检查项 #{id}")
+                                    };
+                                    ui_results.push(msg.clone());
+                                    history_results.push(msg);
+                                    true
+                                }
+                                ParsedLine::Note(text) => {
+                                    if let Some(nid) = notebook.add_note(Some(step), &text) {
+                                        notebook_updated = true;
+                                        let preview: String = text.chars().take(64).collect();
+                                        let msg = format!("OK[notebook]:已永久记录笔记 #{nid}: {preview}");
+                                        ui_results.push(msg.clone());
+                                        history_results.push(msg);
                                     }
                                     true
                                 }
@@ -1295,9 +1331,9 @@ fn start_agent(
                     step_records.push(rec);
 
                     let act_json = serde_json::to_string(&step_actions).unwrap_or_default();
-                    if step_actions.is_empty() {
+                    if step_actions.is_empty() && !notebook_updated {
                         history_results.push(
-                            "FORMAT_REMINDER: No valid DSL command was parsed from your previous output. Emit plain DSL lines (e.g. `inspect 480 60 480 250`, `click 500 300`, `scroll 500 500 -420`, or `done` followed by your complete Markdown summary). NEVER emit XML <tool_call> tags.".into()
+                            "FORMAT_REMINDER: No valid DSL command was parsed from your previous output. Emit plain DSL lines (e.g. `inspect 480 60 480 250`, `click 500 300`, `note \"...\"`, or `done` followed by your complete Markdown summary). NEVER emit XML <tool_call> or DSML tags.".into()
                         );
                         has_observe_req = true;
                     }
@@ -1305,6 +1341,12 @@ fn start_agent(
                         "Step {step}: thought={:?}, actions={act_json} ->\n{}",
                         step_thought,
                         history_results.join("\n")
+                    ));
+                    let short_th: String = step_thought.chars().take(64).collect();
+                    notebook.add_step_summary(format!(
+                        "Step {step}: {} [{}]",
+                        if short_th.is_empty() { "(no thought)" } else { &short_th },
+                        if batch_ok { "OK" } else { "FAIL" }
                     ));
 
                     if hit_safety_stop {
@@ -1317,8 +1359,15 @@ fn start_agent(
                     need_visual = has_observe_req || has_gui_act || !batch_ok;
                     last_step_was_gui = has_gui_act;
 
-                    let made_progress = batch_ok && !step_actions.is_empty() && (!has_gui_act || last_obs_changed);
-                    match governor.record_step_outcome(step, &act_json, batch_ok, made_progress) {
+                    let made_progress = batch_ok
+                        && (!step_actions.is_empty() || notebook_updated)
+                        && (!has_gui_act || last_obs_changed);
+                    let gov_sig = if step_actions.is_empty() && notebook_updated {
+                        format!("notebook-step-{step}")
+                    } else {
+                        act_json
+                    };
+                    match governor.record_step_outcome(step, &gov_sig, batch_ok, made_progress) {
                         StepTransition::Continue => {}
                         StepTransition::Warn(warn) => {
                             stagnation_warning = Some(warn);
@@ -1349,10 +1398,15 @@ fn start_agent(
                         StepTransition::BudgetReached { final_budget } => {
                             final_status = "done".into();
                             final_summary = format!("已达到最大步数 ({final_budget})，任务结束");
-                            if final_answer.is_none() && !step_thought.trim().is_empty() {
+                            if final_answer.is_none() {
+                                let notes_md = notebook.format_notes_markdown();
+                                let last_prog = if step_thought.trim().is_empty() {
+                                    "无".into()
+                                } else {
+                                    step_thought.clone()
+                                };
                                 final_answer = Some(format!(
-                                    "### 已达到最大步数（{final_budget} 步）\n\n最后一步进展：{}\n\n可在设置中调大步数上限（最高 {HARD_MAX_STEPS} 步）或开启「智能步数调控」。",
-                                    step_thought
+                                    "### 已达到最大步数（{final_budget} 步）\n\n最后一步进展：{last_prog}\n\n{notes_md}\n可在设置中调大步数上限（最高 {HARD_MAX_STEPS} 步）或开启「智能步数调控」。"
                                 ));
                             }
                             break;

@@ -278,6 +278,43 @@ fn tool_definitions() -> Value {
                 "properties": {},
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "cua_notebook",
+            "description": "Persistent external task checklist & lossless working notes (stored on disk and displayed live in the right-pane OpenCUA Console). Use this on multi-step / multi-page tasks so extracted facts (post titles, authors, numbers, URLs) and task completion progress survive host context compaction without amnesia or goal drift.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["get", "reset", "set_plan", "check", "add_note"],
+                        "description": "Operation: `reset` starts a new task notebook; `set_plan` sets checklist milestones; `check` marks item id done/undone; `add_note` appends a lossless finding; `get` reads back full checklist & all notes."
+                    },
+                    "goal": {
+                        "type": "string",
+                        "description": "Task goal description (for `reset`)."
+                    },
+                    "plan": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Ordered milestone titles (for `reset` or `set_plan`)."
+                    },
+                    "id": {
+                        "type": "integer",
+                        "description": "1-based checklist item id (for `check`)."
+                    },
+                    "done": {
+                        "type": "boolean",
+                        "description": "Completion flag for `check` (default true)."
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Lossless finding to record (for `add_note`)."
+                    }
+                },
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -671,6 +708,87 @@ fn handle_tool_call(
                 );
             }
             tool_ok_text("OK: Capture sessions released.".into())
+        }
+
+        "cua_notebook" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("get")
+                .to_ascii_lowercase();
+            let Ok(mut st) = state.lock() else {
+                return tool_err("state lock poisoned");
+            };
+            let ev_summary: String;
+            match action.as_str() {
+                "reset" => {
+                    let goal = args.get("goal").and_then(|v| v.as_str()).unwrap_or("");
+                    st.notebook.reset(goal);
+                    if let Some(arr) = args.get("plan").and_then(|v| v.as_array()) {
+                        let items: Vec<String> = arr
+                            .iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                            .collect();
+                        st.notebook.set_plan(items);
+                    }
+                    crate::save_notebook(&st.notebook);
+                    ev_summary = format!("初始化笔记本（{} 项清单）", st.notebook.checklist.len());
+                }
+                "set_plan" => {
+                    let items: Vec<String> = args
+                        .get("plan")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let n = st.notebook.set_plan(items);
+                    crate::save_notebook(&st.notebook);
+                    ev_summary = format!("更新任务清单（共 {n} 项）");
+                }
+                "check" => {
+                    let id = args.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    let done = args.get("done").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let ok = st.notebook.set_checked(id, done);
+                    crate::save_notebook(&st.notebook);
+                    let (d, tot) = st.notebook.completion_stats();
+                    ev_summary = if ok {
+                        format!("勾选清单 #{id}={}（进度 {d}/{tot}）", if done { "完成" } else { "待办" })
+                    } else {
+                        format!("未找到清单 #{id}")
+                    };
+                }
+                "add_note" => {
+                    let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    if text.trim().is_empty() {
+                        return tool_err("add_note requires non-empty `text`");
+                    }
+                    let nid = st.notebook.add_note(None, text).unwrap_or(0);
+                    crate::save_notebook(&st.notebook);
+                    ev_summary = format!("记录笔记 #{nid}: {}", truncate_chars(text, 56));
+                }
+                "get" => {
+                    let (d, tot) = st.notebook.completion_stats();
+                    ev_summary = format!("读取笔记本（清单 {d}/{tot} · 笔记 {} 条）", st.notebook.notes.len());
+                }
+                other => return tool_err(format!("Unsupported notebook action: {other}")),
+            }
+            let (done_n, total_n) = st.notebook.completion_stats();
+            let resp = json!({
+                "progress": format!("{done_n}/{total_n}"),
+                "notebook": st.notebook,
+            });
+            st.push_event(
+                "mcp",
+                "cua_notebook",
+                &ev_summary,
+                true,
+                t0.elapsed().as_millis() as u64,
+                "",
+            );
+            tool_ok_text(serde_json::to_string_pretty(&resp).unwrap_or_default())
         }
 
         other => tool_err(format!("Unknown tool: {other}")),

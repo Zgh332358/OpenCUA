@@ -17,6 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+use win_cua_core::notebook::TaskNotebook;
 use win_cua_core::{
     ActResult, Action, BatchActResult, DisplayInfo, Mode, ObserveOptions, ObserveResult, ObserveTimings, OcrLine,
     SafetyStatus, TargetBinding, UiElement, WindowInfo,
@@ -171,10 +172,38 @@ impl CuaSettings {
     }
 }
 
+pub fn notebook_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("WinCUA").join("plugin_notebook.json")
+}
+
+pub fn load_notebook() -> TaskNotebook {
+    let p = notebook_path();
+    if let Ok(raw) = std::fs::read_to_string(&p) {
+        if let Ok(nb) = serde_json::from_str::<TaskNotebook>(&raw) {
+            return nb;
+        }
+    }
+    TaskNotebook::default()
+}
+
+pub fn save_notebook(nb: &TaskNotebook) {
+    let p = notebook_path();
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(body) = serde_json::to_string_pretty(nb) {
+        let _ = std::fs::write(&p, body);
+    }
+}
+
 pub struct ConsoleState {
     pub console_url: String,
     pub mode: Mode,
     pub settings: CuaSettings,
+    pub notebook: TaskNotebook,
     pub mcp_connected: bool,
     pub client_name: String,
     pub latest_frame: Option<ObserveHttpResponse>,
@@ -187,10 +216,12 @@ impl ConsoleState {
     fn new(console_url: String) -> Self {
         let settings = CuaSettings::load();
         let mode = settings.default_mode;
+        let notebook = load_notebook();
         Self {
             console_url,
             mode,
             settings,
+            notebook,
             mcp_connected: false,
             client_name: String::new(),
             latest_frame: None,
@@ -488,6 +519,7 @@ fn handle(mut req: Request, tx: &Sender<EngineCmd>, state: &Arc<Mutex<ConsoleSta
                     "mode": st.mode,
                     "settings": st.settings,
                     "settings_path": CuaSettings::config_path().to_string_lossy(),
+                    "notebook": st.notebook,
                     "mcp_connected": st.mcp_connected,
                     "client_name": st.client_name,
                     "safety": safety,
@@ -501,6 +533,17 @@ fn handle(mut req: Request, tx: &Sender<EngineCmd>, state: &Arc<Mutex<ConsoleSta
                 serde_json::json!({ "error": "state lock poisoned" })
             };
             json_response(200, &body)
+        }
+
+        (Method::Post, "/api/notebook/clear") => {
+            if let Ok(mut st) = state.lock() {
+                st.notebook.reset("");
+                save_notebook(&st.notebook);
+                st.push_event("ui", "notebook", "已清空任务清单与笔记", true, 0, "");
+                json_response(200, &serde_json::json!({ "ok": true, "notebook": st.notebook }))
+            } else {
+                err_response(500, "state lock poisoned")
+            }
         }
 
         (Method::Get, "/api/settings") => {

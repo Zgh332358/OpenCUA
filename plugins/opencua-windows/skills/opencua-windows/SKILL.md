@@ -24,6 +24,10 @@ Use the `opencua` MCP server tools whenever the user asks to inspect or operate 
    - Batch short deterministic sequences in one `cua_act` call (e.g. `click` search box → `paste` query → `press` `"enter"`).
    - Use `scroll` with negative `delta` (e.g. `-420`) to scroll down.
 4. **Zoom in for dense/small text**: When reading long posts, comments, tables, or small fonts, call `cua_inspect_region(x, y, w, h)` to get a lossless 1:1 native-resolution crop + dedicated OCR text.
+5. **Anti-amnesia & completion anchor on multi-step / multi-page tasks (`cua_notebook`)**:
+   - At the start of any multi-step task (e.g. browsing several posts, comparing pages, collecting structured fields), call `cua_notebook(action="reset", goal="...", plan=["step 1", "step 2", ...])`.
+   - Before navigating away from any page or post, save extracted facts (titles, authors, metrics, URLs) via `cua_notebook(action="add_note", text="...")` and tick milestones via `cua_notebook(action="check", id=N)`.
+   - Before writing your final answer, call `cua_notebook(action="get")` so 100% of collected facts are recovered accurately even if host context compaction occurred.
 
 ## 3. Safety & Cleanup
 

@@ -425,6 +425,36 @@
     padding: 6px 8px;
     word-break: break-all;
   }
+  .nb-bar {
+    height: 6px;
+    border-radius: 999px;
+    background: #e5e7eb;
+    overflow: hidden;
+    margin: 6px 0 10px;
+  }
+  .nb-bar-fill {
+    height: 100%;
+    background: var(--ok);
+    transition: width .2s;
+  }
+  .nb-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 5px 6px;
+    border-bottom: 1px solid #f3f4f6;
+    font-size: 12px;
+  }
+  .nb-item.done { color: var(--text-3); text-decoration: line-through; }
+  .nb-note {
+    padding: 7px 9px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--surface);
+    margin-bottom: 6px;
+    font-size: 12px;
+    word-break: break-word;
+  }
 </style>
 </head>
 <body>
@@ -473,6 +503,7 @@
     <div class="tabs-card">
       <div class="tab-nav">
         <button class="tab-btn active" data-tab="events">实时执行流 (<span id="evCount">0</span>)</button>
+        <button class="tab-btn" data-tab="notebook">进度与笔记 (<span id="nbCount">0</span>)</button>
         <button class="tab-btn" data-tab="elements">视觉元素 &amp; OCR (<span id="elCount">0</span>)</button>
         <button class="tab-btn" data-tab="manual">快捷控制</button>
         <button class="tab-btn" data-tab="settings">CUA 设置</button>
@@ -480,6 +511,18 @@
       <div class="tab-body">
         <div class="pane active" id="pane-events">
           <div id="eventList" style="color:var(--text-3);padding:12px 4px;">等待 Step Code 发起 MCP 工具调用…</div>
+        </div>
+        <div class="pane" id="pane-notebook">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+            <div id="nbGoal" style="font-weight:600;font-size:12px;color:var(--text);">外置任务清单与持久化笔记</div>
+            <div style="display:flex;gap:6px;">
+              <button id="btnCopyNotes" class="btn" style="padding:3px 8px;">复制笔记</button>
+              <button id="btnClearNb" class="btn" style="padding:3px 8px;">清空</button>
+            </div>
+          </div>
+          <div class="nb-bar"><div id="nbBarFill" class="nb-bar-fill" style="width:0%"></div></div>
+          <div id="nbChecklist" style="margin-bottom:10px;"></div>
+          <div id="nbNotes" style="color:var(--text-3);font-size:12px;">长任务调用 <code>cua_notebook</code> 后，清单进度与已提取的关键事实会实时显示并持久化在此（防止上下文压缩失忆）。</div>
         </div>
         <div class="pane" id="pane-elements">
           <input id="elFilter" class="search-input" placeholder="筛选控件名称或 OCR 文字，点击即可在该坐标执行点击…" />
@@ -638,6 +681,7 @@ let lastEventId = 0;
 let lastFrameTs = 0;
 let allEvents = [];
 let latestFrame = null;
+let latestNotebook = null;
 
 function esc(s) {
   return String(s || "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
@@ -862,6 +906,49 @@ function renderElements() {
 }
 $("elFilter").addEventListener("input", renderElements);
 
+function renderNotebook(nb) {
+  if (!nb) return;
+  latestNotebook = nb;
+  const list = nb.checklist || [];
+  const notes = nb.notes || [];
+  const doneN = list.filter((c) => c.done).length;
+  $("nbCount").textContent = list.length ? `${doneN}/${list.length} · ${notes.length}` : String(notes.length);
+  $("nbGoal").textContent = nb.goal ? `目标：${nb.goal}` : "外置任务清单与持久化笔记";
+  const pct = list.length ? Math.round((doneN / list.length) * 100) : 0;
+  $("nbBarFill").style.width = `${pct}%`;
+
+  if (list.length) {
+    $("nbChecklist").innerHTML = list.map((c) => `
+      <div class="nb-item ${c.done ? "done" : ""}">
+        <span>${c.done ? "☑" : "☐"}</span>
+        <span><b>#${c.id}</b> ${esc(c.title)}</span>
+      </div>
+    `).join("");
+  } else {
+    $("nbChecklist").innerHTML = "";
+  }
+
+  if (notes.length) {
+    $("nbNotes").innerHTML = notes.map((n) => `
+      <div class="nb-note"><span class="ev-tag" style="margin-right:6px;">#${n.id}</span>${esc(n.text)}</div>
+    `).join("");
+  } else if (!list.length) {
+    $("nbNotes").innerHTML = '<div style="color:var(--text-3);padding:6px 2px;">长任务调用 <code>cua_notebook</code> 后，清单进度与已提取的关键事实会实时显示并持久化在此（防止上下文压缩失忆）。</div>';
+  } else {
+    $("nbNotes").innerHTML = '<div style="color:var(--text-3);padding:4px 2px;">尚无记录笔记</div>';
+  }
+}
+
+$("btnClearNb").addEventListener("click", async () => {
+  await fetch("/api/notebook/clear", { method: "POST" });
+  pollState();
+});
+$("btnCopyNotes").addEventListener("click", async () => {
+  if (!latestNotebook || !(latestNotebook.notes || []).length) return;
+  const txt = latestNotebook.notes.map((n) => `- #${n.id} ${n.text}`).join("\n");
+  try { await navigator.clipboard.writeText(txt); } catch {}
+});
+
 function renderEvents() {
   $("evCount").textContent = String(allEvents.length);
   if (!allEvents.length) return;
@@ -986,6 +1073,7 @@ async function pollState() {
     }
 
     if (st.mode) renderMode(st.mode);
+    if (st.notebook) renderNotebook(st.notebook);
 
     if (st.settings && !settingsHydrated) {
       settingsHydrated = true;

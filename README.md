@@ -174,7 +174,8 @@ python scripts/monitor_bench.py --once
 
 | 版本 | 发布日期 | 核心更新 |
 | :--- | :--- | :--- |
-| **`v0.5.0-beta`** *(当前)* | 2026-12-21 | 吸收 MiniSkydive P0 三件套：`cua_act` 原子化返图、`som::draw_click_marker` 红白十字准星、`[0..1]` 小数坐标、`cmd+ → ctrl+` 防误锁屏映射、统一覆盖层缓存修复、`23/23` 单测通过；配套 `stepcode-CUA v0.2.0-beta` |
+| **`v0.6.0-beta`** *(当前)* | 2026-12-21 | 双端防失忆与任务完成度锚点：共享 `TaskNotebook`、`plan/check/note` 持久笔记、8 步前单行轨迹压缩、尾部近因格式锚点、100 步智能调控 `StepGovernor` 与插件 `cua_notebook` 进度看板；`29/29` 单测通过 |
+| `v0.5.0-beta` | 2026-12-21 | 吸收 MiniSkydive P0 三件套：`cua_act` 原子化返图、`som::draw_click_marker` 红白十字准星、`[0..1]` 小数坐标、`cmd+ → ctrl+` 防误锁屏映射、统一覆盖层缓存修复；配套 `stepcode-CUA v0.2.0-beta` |
 | `v0.4.0-beta` | 2026-12-18 | 嫁接 Freefall 流式 DSL / `stale_target` / 仿真测试套件、修复 XML `<tool_call>` 提前终止交付、推出 Step Code 插件端与右侧 `CUA 设置` 控制台（自动释放黄框） |
 | `v0.3.0-beta` | 2026-12-17 | 接入端侧 ONNX 视觉管线（OmniParser v2 + PP-OCRv5 Mobile + `8×4` 脏块缓存） |
 | `v0.2.0-beta` | 2026-12-17 | Unified ReAct + 100px 坐标网格 + Direct Drive 键鼠加固 + 离线 HTML/MD 报告交付 |

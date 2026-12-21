@@ -20,6 +20,9 @@ use crate::types::{Action, MouseButton};
 #[derive(Debug, Clone)]
 pub enum ParsedLine {
     Thought(String),
+    Plan(Vec<String>),
+    Check(usize),
+    Note(String),
     Action(Action),
     Done(String),
 }
@@ -359,6 +362,48 @@ pub fn parse_command_line(raw_line: &str) -> Result<Option<ParsedLine>, String> 
 
     if verb == "thought" || verb == "think" {
         return Ok(Some(ParsedLine::Thought(unquote_rest(rest))));
+    }
+    if verb == "plan" || verb == "checklist" {
+        let raw_items = unquote_rest(rest);
+        let items: Vec<String> = if raw_items.contains('|') {
+            raw_items
+                .split('|')
+                .map(|s| s.trim().trim_matches('"').trim_matches('\'').trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        } else if raw_items.contains('；') || raw_items.contains(';') {
+            raw_items
+                .split(['；', ';'])
+                .map(|s| s.trim().trim_matches('"').trim_matches('\'').trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        } else {
+            let toks = tokenize_line(trimmed);
+            if toks.len() > 2 {
+                toks[1..].to_vec()
+            } else if !raw_items.is_empty() {
+                vec![raw_items]
+            } else {
+                Vec::new()
+            }
+        };
+        if items.is_empty() {
+            return Err("plan requires at least one milestone".into());
+        }
+        return Ok(Some(ParsedLine::Plan(items)));
+    }
+    if verb == "check" || verb == "check_item" {
+        let first = rest.split_whitespace().next().unwrap_or("");
+        let clean = first.trim_start_matches('#').trim_end_matches(['.', ')', ',']);
+        let id = clean.parse::<usize>().map_err(|_| "check requires 1-based item id")?;
+        return Ok(Some(ParsedLine::Check(id)));
+    }
+    if verb == "note" || verb == "memo" || verb == "record" {
+        let body = unquote_rest(rest);
+        if body.is_empty() {
+            return Err("note requires text".into());
+        }
+        return Ok(Some(ParsedLine::Note(body)));
     }
     if verb == "done" || verb == "answer" {
         return Ok(Some(ParsedLine::Done(unquote_rest(rest))));
@@ -780,5 +825,17 @@ mod tests {
             got[0],
             ParsedLine::Action(Action::InspectRegion { x: 180, y: 190, w: 760, h: 300 })
         ));
+    }
+
+    #[test]
+    fn parses_plan_check_and_note_memory_dsl_lines() {
+        let p = parse_command_line("plan \"打开小红书 | 搜索 stepfun | 记录前5篇 | 汇总\"").unwrap().unwrap();
+        assert!(matches!(p, ParsedLine::Plan(ref v) if v.len() == 4 && v[1] == "搜索 stepfun"));
+
+        let c = parse_command_line("check #2").unwrap().unwrap();
+        assert!(matches!(c, ParsedLine::Check(2)));
+
+        let n = parse_command_line("note \"帖子1: Step 5 实测 | 作者: Geek\"").unwrap().unwrap();
+        assert!(matches!(n, ParsedLine::Note(ref s) if s.contains("Step 5 实测")));
     }
 }

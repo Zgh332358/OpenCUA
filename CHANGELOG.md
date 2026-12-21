@@ -4,6 +4,24 @@
 
 ---
 
+## `v0.6.0-beta` (2026-12-21) — 双端防失忆与任务完成度锚点 (`TaskNotebook`) + Recency 格式锚点
+
+### 核心共享层（`crates/core/src/notebook.rs`）
+- 新增零 OS 依赖的共享工作记忆模块 `TaskNotebook`：统一管理 `checklist`（任务完成度锚点）、`notes`（永不驱逐的无损关键事实草稿本）与 `step_summaries`（早期步骤单行轨迹摘要）。
+- 扩展流式 DSL（`command_dsl.rs`）新增 `plan`、`check`、`note` 三条认知记忆指令（直接挂在 `ParsedLine`，与底层 OS 执行器 `WinCuaEngine` 完全零耦合）。
+
+### 桌面软件版（`win-cua-desktop`）
+- **彻底解决超过 8 步失忆**：`TaskNotebook` 的任务清单与 `note` 笔记永久置顶在 Prompt 顶部不参与 `take(8)` 滑窗截断；第 `1..(N-8)` 步自动压成每步 1 行的轨迹摘要保留在上下文中，避免重复点击或编造早期内容。
+- **防格式漂移近因锚点**：在 `user` 消息尾部固定注入 2 行 `[FORMAT ANCHOR]`，显著降低长步数下滑回 XML/DSML 标签的概率。
+- 步数耗尽兜底报告自动附带已记录的所有 `note` 笔记，防止关键信息丢失。
+
+### Step Code 插件版与右侧控制台（`win-cua-server` · `stepcode-CUA v0.3.0-beta`）
+- 新增第 8 个 MCP 工具 **`cua_notebook`**（支持 `reset` / `set_plan` / `check` / `add_note` / `get`，自动持久化至 `%APPDATA%\WinCUA\plugin_notebook.json`），防止长任务触发 Step Code 上下文 Compaction 后洗丢关键事实。
+- 右侧 Web 控制台新增 **「进度与笔记」** 实时看板（进度条 + 清单勾选状态 + 无损笔记列表 + 一键复制/清空）。
+- 全仓单元测试增至 **29 / 29 全部通过**。
+
+---
+
 ## `v0.5.1-beta` (2026-12-21) — 100 步智能步数调控器 (`StepGovernor`) 与 DSML 剥壳修复
 
 - **智能步数调控器（`crates/core/src/step_governor.rs`）**：

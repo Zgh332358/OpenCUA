@@ -14,6 +14,7 @@ pub mod attention;
 pub mod cli_sandbox;
 pub mod command_dsl;
 pub mod instant;
+pub mod notebook;
 pub mod sim_harness;
 pub mod step_governor;
 pub mod types;
