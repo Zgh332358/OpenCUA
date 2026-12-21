@@ -174,7 +174,9 @@ python scripts/monitor_bench.py --once
 
 | 版本 | 发布日期 | 核心更新 |
 | :--- | :--- | :--- |
-| **`v0.6.0-beta`** *(当前)* | 2026-12-21 | 双端防失忆与任务完成度锚点：共享 `TaskNotebook`、`plan/check/note` 持久笔记、8 步前单行轨迹压缩、尾部近因格式锚点、100 步智能调控 `StepGovernor` 与插件 `cua_notebook` 进度看板；`29/29` 单测通过 |
+| **`v0.6.2-beta`** *(当前)* | 2026-12-21 | MCP 全量 JSON-RPC 抓包黑匣子（`mcp_trace.jsonl` + 控制台「抓包」页）、`auto_window_capture` 自动单窗口 1:1 高清聚焦（根治 2K 糊字与右侧控制台镜中镜套娃）、全屏默认升级至 `1280px / 0.82`、`cua_act` 单次 >5 步硬上限守卫；配套 `stepcode-CUA v0.3.2-beta` |
+| `v0.6.1-beta` | 2026-12-21 | 根治微信 4.0（`Weixin.exe`）前台窗口锁与多辅助窗/托盘隐藏聚焦失败（`AttachThreadInput` + TopMost 脉冲 + `GetForegroundWindow()` 真核验 + `focus_window` 原子动作）、无锁原子 `/api/status` 消除 700ms 轮询阻塞、Google Material Design 3 控制台重构；`30/30` 单测通过 |
+| `v0.6.0-beta` | 2026-12-21 | 双端防失忆与任务完成度锚点：共享 `TaskNotebook`、`plan/check/note` 持久笔记、8 步前单行轨迹压缩、尾部近因格式锚点、100 步智能调控 `StepGovernor` 与插件 `cua_notebook` 进度看板；`29/29` 单测通过 |
 | `v0.5.0-beta` | 2026-12-21 | 吸收 MiniSkydive P0 三件套：`cua_act` 原子化返图、`som::draw_click_marker` 红白十字准星、`[0..1]` 小数坐标、`cmd+ → ctrl+` 防误锁屏映射、统一覆盖层缓存修复；配套 `stepcode-CUA v0.2.0-beta` |
 | `v0.4.0-beta` | 2026-12-18 | 嫁接 Freefall 流式 DSL / `stale_target` / 仿真测试套件、修复 XML `<tool_call>` 提前终止交付、推出 Step Code 插件端与右侧 `CUA 设置` 控制台（自动释放黄框） |
 | `v0.3.0-beta` | 2026-12-17 | 接入端侧 ONNX 视觉管线（OmniParser v2 + PP-OCRv5 Mobile + `8×4` 脏块缓存） |
@@ -185,7 +187,7 @@ python scripts/monitor_bench.py --once
 
 ## 架构演进与工程踩坑全记录
 
-在从极简 Windows 采屏原型演进到 **Unified ReAct + 端侧 OmniParser v2 + PP-OCRv5 Mobile** 的过程中，我们在 **WGC 隐私边框、Tauri UIA 死锁、Chromium 打字失效、死路由阉割 Agent 自主性、小红书热词搜索框 OCR 盲区、推理模型 JSON 断头与空壳吞正文、Fluent Card 布局压扁** 等路径设计上踩过大量真实工程深坑。
+在从极简 Windows 采屏原型演进到 **Unified ReAct + 端侧 OmniParser v2 + PP-OCRv5 Mobile + Step Code 双形态插件** 的过程中，我们在 **WGC 隐私边框、Tauri UIA 死锁、Chromium 打字失效、死路由阉割 Agent 自主性、小红书热词搜索框 OCR 盲区、推理模型 JSON 断头 / XML & DSML 工具标签误判完成、微信 4.0 前台窗口锁、2K 糊图与控制台镜中镜套娃、长程失忆与步数治理、MCP 全量抓包** 等路径设计上踩过 **27 个真实工程深坑**，并沉淀出 **5 条核心工程铁律**。
 
 完整复盘、根因分析与最终落地方案已整理成独立技术文档，强烈建议结合代码阅读：
 
